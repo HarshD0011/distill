@@ -305,7 +305,10 @@ fn hook_debug_records_metadata_and_verdicts_without_command_or_output() {
         assert!(output.status.success());
         let response: Value = serde_json::from_slice(&output.stdout).unwrap();
         if stage == "PreToolUse" {
-            let message = response["systemMessage"].as_str().unwrap();
+            assert!(response.get("systemMessage").is_none());
+            let message = response["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap();
             assert!(message.contains("Severity: SAFE"));
             assert!(message.contains("Approval risk: HIGH"));
         } else {

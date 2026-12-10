@@ -403,6 +403,58 @@ mod tests {
         assert!(dialog_result(true, "prefix DISTILL_APPROVED_ONCE").is_err());
     }
     #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "requires a logged-in macOS AppKit session"]
+    fn native_layout_stays_compact_and_preserves_full_review_details() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        for payload in [
+            json!({"command":"rm -rf /","cwd":"/tmp","reason":"Reason: Recursive deletion targets a protected directory."}),
+            json!({"command":format!("printf {}", "x".repeat(6000)),"cwd":format!("/tmp/{}", "nested/".repeat(50)),"reason":format!("Reason: {}", "Long static finding. ".repeat(30)),"explanation":"Model explanation. ".repeat(30)}),
+            json!({"command":"echo \"$(untrusted)\\ntext\"","cwd":"/tmp","reason":"Reason: Review this command.","description_unavailable":true}),
+        ] {
+            let mut child = Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", DIALOG, "--", "--check-layout"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "Native layout failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(result["collapsed"]["width"].as_f64().unwrap() <= 420.0);
+            assert!(result["collapsed"]["height"].as_f64().unwrap() <= 420.0);
+            assert!(result["expanded"]["height"].as_f64().unwrap() <= 580.0);
+            assert_eq!(result["collapsed"], result["collapsedAgain"]);
+            assert_eq!(result["disclosureWorks"], true);
+            for field in [
+                "commandPreserved",
+                "directoryPreserved",
+                "reasonPreserved",
+                "explanationPreserved",
+            ] {
+                assert_eq!(result[field], true, "Full review evidence lost: {field}");
+            }
+            assert!(result["commandHeight"].as_f64().unwrap() <= 72.0);
+            assert_eq!(result["buttons"], json!(["Don't Allow", "Allow Once"]));
+            assert_eq!(result["blockKey"], "\u{1b}");
+            assert_eq!(result["allowKey"], "");
+            assert_eq!(result["hasDefault"], false);
+        }
+    }
+    #[test]
     fn cancellation_unavailable_ui_headless_and_changed_policy_deny() {
         for mode in 0..3 {
             let (event, mut report, response, config) = fixture();

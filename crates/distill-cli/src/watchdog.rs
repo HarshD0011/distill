@@ -1,10 +1,35 @@
 //! Process isolation around untrusted parser inputs. Worker failures always tighten policy.
+use clap::Parser;
 use serde_json::json;
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+fn default_deadline_ms(args: &[String]) -> u64 {
+    if args.first().map(String::as_str) != Some("hook") {
+        return 6000;
+    }
+    let config_path = crate::Cli::try_parse_from(
+        std::iter::once("distill".to_string()).chain(args.iter().cloned()),
+    )
+    .ok()
+    .and_then(|cli| match cli.command {
+        crate::Commands::Hook { config, .. } => Some(config),
+        _ => None,
+    })
+    .flatten();
+    if let Ok(config) = distill_core::Config::load(config_path.as_deref())
+        && config.judge.enabled
+    {
+        return 6000u64
+            .saturating_add(config.judge.background_deadline_ms)
+            .saturating_add(1000)
+            .clamp(6000, 30000);
+    }
+    6000
+}
 
 pub fn supervise() -> bool {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -72,8 +97,8 @@ pub fn supervise() -> bool {
     let deadline = std::env::var("DISTILL_WATCHDOG_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(6000)
-        .clamp(1, 6000);
+        .unwrap_or_else(|| default_deadline_ms(&args))
+        .clamp(1, 30000);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {

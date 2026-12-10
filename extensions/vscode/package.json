@@ -2,8 +2,13 @@
   "name": "distill-trace",
   "displayName": "Distill \u2014 Chat Command Trace",
   "description": "Command safety checks and temporary chat traces for Codex and Claude Code. Includes the Distill CLI with guided hook setup.",
-  "version": "0.5.15",
+  "version": "0.5.16",
   "publisher": "distill",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#222222",
+    "theme": "dark"
+  },
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",

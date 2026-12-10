@@ -76,7 +76,7 @@ def handler(path):
     return handlers[0]
 
 def verdict(output):
-    message = output.get('systemMessage', '')
+    message = output.get('systemMessage') or output.get('hookSpecificOutput', {}).get('additionalContext', '')
     severity = re.search(r'Severity: ([A-Z]+)', message)
     risk = re.search(r'Approval risk: ([A-Z]+)', message)
     incomplete = re.search(r'Analysis: incomplete \(([^)]+)\)', message)

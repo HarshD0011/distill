@@ -4,7 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
-const { traceDirectory, processIdentity, endpointPath, secureDirectory, readEndpoint, rpc } = require('./transport');
+const { BROKER_VERSION, traceDirectory, processIdentity, endpointPath, secureDirectory, readEndpoint, rpc } = require('./transport');
 
 function resolveBinary(configured = '') {
   if (configured && configured !== 'distill' && !path.isAbsolute(configured)) throw new Error('Set distill.binaryPath to an absolute executable path');
@@ -37,7 +37,7 @@ async function retireBroker(file, endpoint, ownerPid) {
   throw new Error('Previous recorder is still stopping. Reconnect Distill to retry.');
 }
 
-async function connectBroker(roots, binary = '', clientId = defaultClientId) {
+async function connectBroker(roots, binary = '', clientId = defaultClientId, leaseBinary = false) {
   binary = resolveBinary(binary);
   const health = JSON.parse(execFileSync(binary, ['doctor', '--json'], { encoding: 'utf8', timeout: 5000 }));
   const peerBinary = health.executable;
@@ -55,7 +55,7 @@ async function connectBroker(roots, binary = '', clientId = defaultClientId) {
   try {
     const endpoint = readEndpoint(file);
     await rpc(endpoint, { action: 'ping' });
-    if ((endpoint.broker_version || 1) < 9) await retireBroker(file, endpoint, ownerPid);
+    if ((endpoint.broker_version || 1) < BROKER_VERSION) await retireBroker(file, endpoint, ownerPid);
     else { await rpc(endpoint, register); return endpoint; }
   } catch (error) {
     if (error.code === 'DISTILL_RECORDER_UPGRADE' || fs.existsSync(file + '.lock') && /previous recorder|recorder lock|identity changed/i.test(error.message)) throw error;
@@ -68,13 +68,13 @@ async function connectBroker(roots, binary = '', clientId = defaultClientId) {
   let launchError;
   child.on('error', error => { launchError = error; });
   child.stdin.on('error', error => { launchError = error; });
-  child.stdin.end(JSON.stringify({ directory, ownerPid, ownerIdentity, roots, peerBinary }));
+  child.stdin.end(JSON.stringify({ directory, ownerPid, ownerIdentity, roots, peerBinary, leaseBinary }));
   child.unref();
   for (let attempt = 0; attempt < 50; attempt++) {
     if (launchError) throw launchError;
     try {
       const endpoint = readEndpoint(file);
-      if ((endpoint.broker_version || 1) < 9) throw new Error('Recorder upgrade still pending');
+      if ((endpoint.broker_version || 1) < BROKER_VERSION) throw new Error('Recorder upgrade still pending');
       await rpc(endpoint, register, 500);
       return endpoint;
     } catch {}

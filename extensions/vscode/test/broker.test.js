@@ -19,7 +19,7 @@ async function waitFor(check, message) {
   }
   throw new Error(message);
 }
-async function launch(t) {
+async function launch(t, leaseBinary = false) {
   const directory = fs.mkdtempSync('/tmp/distill-trace-test-');
   const owner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   let broker;
@@ -34,9 +34,17 @@ async function launch(t) {
   await once(owner, 'spawn');
   const identity = processIdentity(owner.pid);
   const file = endpointPath(directory, owner.pid, identity, [repository]);
+  let peerBinary = binary;
+  if (leaseBinary) {
+    const bundle = path.join(directory, 'managed');
+    fs.mkdirSync(bundle, { mode: 0o700 });
+    peerBinary = path.join(bundle, 'distill');
+    fs.copyFileSync(binary, peerBinary, fs.constants.COPYFILE_FICLONE);
+    fs.writeFileSync(`${file}.tmp`, 'interrupted endpoint publication', { mode: 0o600 });
+  }
   broker = spawn(process.execPath, [brokerScript], { stdio: ['pipe', 'ignore', 'pipe'] });
   broker.stderr.on('data', chunk => process.stderr.write(chunk));
-  broker.stdin.end(JSON.stringify({ directory, ownerPid: owner.pid, ownerIdentity: identity, roots: [repository], peerBinary: binary }));
+  broker.stdin.end(JSON.stringify({ directory, ownerPid: owner.pid, ownerIdentity: identity, roots: [repository], peerBinary, leaseBinary }));
   const endpoint = await waitFor(() => readEndpoint(file), 'Broker did not start');
   return { directory, file, endpoint, owner, broker };
 }
@@ -64,13 +72,16 @@ test('broker authenticates, rejects other workspaces, and retains traces across 
 });
 
 test('editor quit terminates the broker and removes its endpoint and lock', async t => {
-  const { owner, broker, file, endpoint, directory } = await launch(t);
+  const { owner, broker, file, endpoint, directory } = await launch(t, true);
+  const bundle = path.join(directory, 'managed');
+  assert.ok(fs.readdirSync(bundle).some(name => name.startsWith(`.use-${broker.pid}-`)));
   const exited = once(broker, 'exit');
   owner.kill();
   await Promise.race([exited, pause(3000)]);
   assert.notEqual(broker.exitCode, null, 'Broker must exit when the editor exits');
   assert.equal(fs.existsSync(file), false);
-  assert.deepEqual(fs.readdirSync(directory), []);
+  assert.deepEqual(fs.readdirSync(directory), ['managed']);
+  assert.deepEqual(fs.readdirSync(bundle), ['distill']);
   await assert.rejects(rpc(endpoint, { action: 'snapshot' }));
 });
 
@@ -109,7 +120,7 @@ test('a verified old Unix recorder is replaced automatically without retaining s
   process.env.DISTILL_TRACE_DIR = directory; process.env.VSCODE_PID = String(owner.pid);
   t.after(() => { for (const [name, value] of [['DISTILL_TRACE_DIR', previous.directory], ['VSCODE_PID', previous.pid]]) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
   const upgraded = await require('../src/client').connectBroker([repository], binary, 'upgraded-host');
-  assert.equal(upgraded.broker_version, 9); assert.notEqual(upgraded.broker_pid, endpoint.broker_pid);
+  assert.equal(upgraded.broker_version, 10); assert.notEqual(upgraded.broker_pid, endpoint.broker_pid);
   assert.deepEqual((await rpc(upgraded, { action: 'snapshot' })).sessions, []);
   await rpc(upgraded, { action: 'release', clientId: 'upgraded-host' });
 });

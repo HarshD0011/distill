@@ -7,7 +7,8 @@ const { spawn } = require('node:child_process');
 const { redactValue } = require('./privacy');
 const { TraceStore } = require('./store');
 const { advicePoller } = require('./advice');
-const { MAX_BYTES, secureDirectory, processIdentity, endpointPath } = require('./transport');
+const { claimBundle } = require('./installations');
+const { BROKER_VERSION, MAX_BYTES, secureDirectory, processIdentity, endpointPath } = require('./transport');
 
 function contains(root, cwd) {
   const relative = path.relative(root, cwd);
@@ -60,13 +61,16 @@ async function startBroker(config) {
   const token = crypto.randomBytes(32).toString('hex');
   const sockets = new Set();
   let endpoint;
+  const temporary = `${file}.tmp`;
   const publish = () => {
-    const temporary = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify(endpoint), { mode: 0o600 });
-    fs.renameSync(temporary, file);
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(endpoint), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temporary, file);
+    } finally { fs.rmSync(temporary, { force: true }); }
   };
   let timer;
   let stopped = false;
+  let releaseBinary;
   const server = net.createServer(async socket => {
     socket.on('error', () => {});
     if (stopped || sockets.size >= 64) { socket.destroy(); return; }
@@ -156,17 +160,22 @@ async function startBroker(config) {
     store.clear();
     for (const socket of sockets) socket.destroy();
     server.close();
-    for (const name of [file, lock, socketPath]) {
-      try { fs.unlinkSync(name); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }
+    try {
+      for (const name of [temporary, file, socketPath, lock]) fs.rmSync(name, { force: true });
+    } finally { releaseBinary?.(); }
   };
   try {
+    fs.rmSync(temporary, { force: true });
+    if (config.leaseBinary) {
+      releaseBinary = claimBundle(path.dirname(config.peerBinary));
+      if (!releaseBinary) throw new Error('Distill installation is being retired. Reconnect to retry.');
+    }
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(socketPath, resolve);
     });
     fs.chmodSync(socketPath, 0o600);
-    endpoint = { protocol: 1, socket: socketPath, token, editor_pid: ownerPid, broker_pid: process.pid, broker_version: 9, instance_id: crypto.randomUUID(), roots };
+    endpoint = { protocol: 1, socket: socketPath, token, editor_pid: ownerPid, broker_pid: process.pid, broker_version: BROKER_VERSION, instance_id: crypto.randomUUID(), roots };
     // Only rendezvous metadata is persisted. History lives exclusively in `store`.
     publish();
     timer = setInterval(() => {

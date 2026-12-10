@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const crypto = require('node:crypto');
 const { connectBroker } = require('./client');
 const { ensureBinary, trustedBinarySetting } = require('./install');
+const { maintainInstallations } = require('./installations');
 const { configureUserHooks } = require('./setup');
 const { rpc } = require('./transport');
 const { SessionTitles } = require('./titles');
@@ -20,6 +21,8 @@ function activate(context) {
   let runtimePromise;
   let hooksPromise;
   let setupQueue = Promise.resolve();
+  const releaseBinaries = new Map();
+  const storagePath = context.globalStorageUri?.fsPath;
   const clientId = crypto.randomUUID();
   const credentials = new RouterCredentials(context.secrets);
   let restartRouter = true;
@@ -53,10 +56,18 @@ function activate(context) {
     if (!vscode.workspace.isTrusted || !roots().length) return Promise.reject(new Error('Open a trusted local folder to record command traces.'));
     if (!runtimePromise) runtimePromise = ensureBinary({
       extensionPath: context.extensionPath,
-      storagePath: context.globalStorageUri?.fsPath,
+      storagePath,
       configured: trustedBinarySetting(vscode.workspace.getConfiguration('distill')),
+    }).then(runtime => {
+      if (runtime.release) {
+        if (disposed || releaseBinaries.has(runtime.binary)) runtime.release();
+        else releaseBinaries.set(runtime.binary, runtime.release);
+      }
+      return runtime;
     });
     if (!hooksPromise) hooksPromise = setupQueue.catch(() => {}).then(() => runtimePromise).then(async runtime => {
+      if (disposed) throw new Error('Distill is inactive.');
+      if (storagePath) maintainInstallations({ storagePath, binary: runtime.binary, roots: roots() });
       const setups = await configureUserHooks({
         binary: runtime.binary, extensionPath: context.extensionPath, roots: roots(), force,
         debugLog: '',
@@ -97,7 +108,7 @@ function activate(context) {
     return hooksPromise;
   };
   const connect = () => {
-    if (!endpointPromise) endpointPromise = prepare().then(runtime => connectBroker(roots(), runtime.binary, clientId)).then(endpoint => {
+    if (!endpointPromise) endpointPromise = prepare().then(runtime => connectBroker(roots(), runtime.binary, clientId, Boolean(runtime.release))).then(endpoint => {
       const id = endpoint.instance_id || endpoint.token;
       if (brokerId && brokerId !== id) {
         recordingWarning = '';
@@ -295,9 +306,15 @@ function activate(context) {
     void refresh();
   }));
   const timer = setInterval(refresh, 1000);
-  context.subscriptions.push({ dispose() { disposed = true; clearInterval(timer); } });
+  const storageTimer = setInterval(async () => {
+    if (disposed || !storagePath || !runtimePromise || !vscode.workspace.isTrusted) return;
+    const runtime = await runtimePromise.catch(() => undefined);
+    if (runtime && !disposed) maintainInstallations({ storagePath, binary: runtime.binary, roots: roots() });
+  }, 60 * 60 * 1000);
+  const stopTimers = () => { disposed = true; clearInterval(timer); clearInterval(storageTimer); };
+  context.subscriptions.push({ dispose: stopTimers });
   cleanup = async () => {
-    disposed = true; clearInterval(timer);
+    stopTimers();
     await setupQueue.catch(() => {});
     try {
       if (endpointPromise) await rpc(await endpointPromise, { action: 'release', clientId });
@@ -305,12 +322,16 @@ function activate(context) {
     try {
       if (runtimePromise) await execFile((await runtimePromise).binary, ['service', 'stop'], { timeout: 2000, maxBuffer: 65536 });
     } catch {}
+    for (const release of releaseBinaries.values()) {
+      try { release(); } catch {}
+    }
+    releaseBinaries.clear();
     lastSnapshot = undefined; titles.clear();
   };
   // Each activation has a new recorder lease; reloads discard the previous lease.
   void refresh();
   if (vscode.workspace.isTrusted && roots().length && !vscode.env.remoteName && ['darwin', 'linux'].includes(process.platform)) {
-    void prepare().catch(error => { if (error.code !== 'DISTILL_SETUP_DECLINED') vscode.window.showErrorMessage(`Distill setup could not finish: ${error.message} Run Distill: Connect User Hooks to retry.`); });
+    void prepare().catch(error => { if (!disposed && error.code !== 'DISTILL_SETUP_DECLINED') vscode.window.showErrorMessage(`Distill setup could not finish: ${error.message} Run Distill: Connect User Hooks to retry.`); });
   }
   return { ready: async () => { const runtime = await prepare(); await connect(); return runtime; } };
 }
