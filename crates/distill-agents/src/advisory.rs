@@ -143,7 +143,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
         config,
         "judge_enqueue",
         payload,
-        Duration::from_millis(remaining.min(40)),
+        Duration::from_millis(remaining.min(250)),
     ) {
         Ok(mut value) => {
             while value["status"] == "pending" {
@@ -174,7 +174,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
                         "model_policy_digest": config.model_digest(),
                         "request_digests": [digest],
                     }),
-                    left.min(Duration::from_millis(200)),
+                    left.min(Duration::from_millis(1000)),
                 ) {
                     Ok(batch) => {
                         if let Some(entry) = batch["results"].as_array().and_then(|v| v.first()) {

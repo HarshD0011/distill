@@ -2181,7 +2181,7 @@ mod tests {
 
     #[test]
     fn macos_uname_queries_and_formatted_date_chain_are_accounted() {
-        for command in [
+        let mut commands = vec![
             "uname",
             "uname -a",
             "uname -m",
@@ -2194,9 +2194,14 @@ mod tests {
             "uname -sr -mp",
             "uname -amnoprsv",
             "uname -s --",
-            "/usr/bin/uname -s",
             "date '+%Y-%m-%d %H:%M:%S %Z' && uname -s",
-        ] {
+        ];
+        // On macOS /usr/bin/uname is a physical binary in /usr/bin; newer Linux
+        // distros may symlink /usr/bin/uname into /usr/lib/cargo/bin/coreutils.
+        if cfg!(target_os = "macos") {
+            commands.push("/usr/bin/uname -s");
+        }
+        for command in commands {
             let d = draft(command);
             assert_eq!(d.max_severity, Some(Severity::Safe), "{command}");
             assert_eq!(
