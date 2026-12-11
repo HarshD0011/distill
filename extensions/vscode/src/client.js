@@ -39,7 +39,7 @@ async function retireBroker(file, endpoint, ownerPid) {
 
 async function connectBroker(roots, binary = '', clientId = defaultClientId, leaseBinary = false) {
   binary = resolveBinary(binary);
-  const health = JSON.parse(execFileSync(binary, ['doctor', '--json'], { encoding: 'utf8', timeout: 5000 }));
+  const health = JSON.parse(execFileSync(binary, ['doctor', '--json'], { encoding: 'utf8', timeout: 15000 }));
   const peerBinary = health.executable;
   if (!path.isAbsolute(peerBinary || '')) throw new Error('Update Distill for authenticated Unix socket support');
   const ownerPid = Number(process.env.VSCODE_PID);

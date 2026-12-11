@@ -102,7 +102,7 @@ async function ensureBinary({ extensionPath, storagePath, configured = '', platf
   }
   try {
     for (const file of files || []) install(...file);
-    const health = JSON.parse((await run(binary, ['doctor', '--json'], { timeout: 5000, maxBuffer: 1024 * 1024 })).stdout);
+    const health = JSON.parse((await run(binary, ['doctor', '--json'], { timeout: 15000, maxBuffer: 1024 * 1024 })).stdout);
     if (health.trace_protocol !== 1 || !REQUIRED.every(name => health.capabilities?.includes(name))) throw new Error('This Distill CLI is missing required hook protections. Install the current extension package or update your custom CLI.');
     return { binary, managed, sha256, health, release };
   } catch (error) {
