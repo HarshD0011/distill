@@ -1036,7 +1036,14 @@ fn compact_reviews_batch_in_order_with_exact_inspected_source_without_running_it
         )
         .unwrap()
     });
-    std::thread::sleep(Duration::from_millis(40));
+    let wait_started = Instant::now();
+    while f.call("hello", json!({})).unwrap()["model_requests_waiting"] != 1 {
+        assert!(
+            wait_started.elapsed() < Duration::from_secs(2),
+            "First batch request never entered the queue"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let second = f
         .call(
             "judge_enqueue",

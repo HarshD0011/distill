@@ -272,7 +272,7 @@ impl App {
     fn handle(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
         match method {
             "hello" => Ok(
-                json!({"v":1,"version":distill_core::PRODUCT_VERSION,"policy_digest":self.config.digest(),"history_enabled":self.config.service.history_enabled,"judge_enabled":self.config.judge.enabled,"classifier_enabled":self.classifier.is_some(),"max_model_requests":concurrency::MAX_MODEL_REQUESTS,"model_requests_in_flight":self.requests.in_flight(),"capabilities":["query","feedback","export","stats","judge","judge_enqueue","judge_results","purge","idempotent-events","model-agnostic-router"]}),
+                json!({"v":1,"version":distill_core::PRODUCT_VERSION,"policy_digest":self.config.digest(),"history_enabled":self.config.service.history_enabled,"judge_enabled":self.config.judge.enabled,"classifier_enabled":self.classifier.is_some(),"max_model_requests":concurrency::MAX_MODEL_REQUESTS,"model_requests_in_flight":self.requests.in_flight(),"model_requests_waiting":self.waiting_count(),"capabilities":["query","feedback","export","stats","judge","judge_enqueue","judge_results","purge","idempotent-events","model-agnostic-router"]}),
             ),
             "record" => self.record(params["event"].clone()),
             "query" | "export" => self.query(&params),

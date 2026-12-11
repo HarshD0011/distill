@@ -21,6 +21,10 @@ pub(super) struct Jobs {
 }
 
 impl App {
+    pub(super) fn waiting_count(&self) -> usize {
+        self.jobs.lock().map(|jobs| jobs.waiting.len()).unwrap_or(0)
+    }
+
     pub(super) fn enqueue(self: &Arc<Self>, mut params: Value) -> Result<Value, String> {
         if !self.config.judge.enabled || params["model_policy_digest"] != self.config.model_digest()
         {
