@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { HookSetupDeclined } = require('../src/setup');
 
-function activate(choice) {
+function activate(choice, install = async () => ({ binary: '/fixture/distill' })) {
   const file = path.resolve(__dirname, '../src/extension.js');
   const nativeRequire = createRequire(file);
   const handlers = new Map();
@@ -33,7 +33,7 @@ function activate(choice) {
   };
   const mocks = {
     vscode,
-    './install': { trustedBinarySetting: () => '', ensureBinary: async () => { order.push('install'); return { binary: '/fixture/distill' }; } },
+    './install': { trustedBinarySetting: () => '', ensureBinary: async () => { order.push('install'); return install(); } },
     './setup': { configureUserHooks: async options => {
       if (!connected) {
         if (!await options.approve([{ host: 'codex', name: 'Distill for Codex' }, { host: 'claude', name: 'Distill for Claude Code' }])) throw new HookSetupDeclined();
@@ -50,7 +50,7 @@ function activate(choice) {
   const sandbox = { require: name => Object.hasOwn(mocks, name) ? mocks[name] : nativeRequire(name), module: { exports: {} }, process, setInterval: () => 1, clearInterval() {} };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: file });
   const extension = sandbox.module.exports.activate({ subscriptions: [], secrets: {} });
-  return { extension, handlers, prompts, errors, order, state };
+  return { extension, deactivate: sandbox.module.exports.deactivate, handlers, prompts, errors, order, state };
 }
 
 test('first run presents one service-named setup approval after installing the tool and before writing hooks', async () => {
@@ -75,5 +75,17 @@ for (const choice of ['Not Now', undefined]) test(`setup ${choice ?? 'dismissal'
   await app.handlers.get('distill.setupHooks')();
   assert.equal(app.state.writes, 1);
   assert.equal(app.prompts.length, 2);
+  assert.deepEqual(app.errors, []);
+});
+
+test('an installation completing during deactivation releases its pin without starting hook setup', async () => {
+  let finishInstall;
+  let releases = 0;
+  const app = activate('Connect Distill', () => new Promise(resolve => { finishInstall = resolve; }));
+  const deactivated = app.deactivate();
+  finishInstall({ binary: '/fixture/distill', release: () => { releases++; } });
+  await deactivated;
+  assert.equal(releases, 1);
+  assert.deepEqual(app.order, ['install']);
   assert.deepEqual(app.errors, []);
 });

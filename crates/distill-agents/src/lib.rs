@@ -274,10 +274,12 @@ pub fn assess_hook(
             Some(&details),
             config,
         ) {
-            output["systemMessage"] = json!(format!(
-                "{}\nLabel unavailable: {error}",
-                severity_message(&report)
-            ));
+            let message = format!("{}\nLabel unavailable: {error}", severity_message(&report));
+            if host == Integration::Codex && event_name == "PreToolUse" {
+                output["hookSpecificOutput"]["additionalContext"] = json!(message);
+            } else {
+                output["systemMessage"] = json!(message);
+            }
         }
     }
     Ok((output, report))
@@ -494,7 +496,11 @@ fn add_command_label(
         return Err("Labeled command integrity check failed".into());
     }
     updated_input["command"] = json!(rewritten);
-    let context = output["systemMessage"].clone();
+    let context = output
+        .pointer("/hookSpecificOutput/additionalContext")
+        .or_else(|| output.get("systemMessage"))
+        .cloned()
+        .unwrap_or(Value::Null);
     output["hookSpecificOutput"] = json!({
         "hookEventName": "PreToolUse",
         "additionalContext": context,
@@ -562,10 +568,19 @@ fn severity_message(report: &Report) -> String {
     message
 }
 
-fn annotation(event_name: &str, summary: &str) -> Value {
+fn annotation(host: Integration, event_name: &str, summary: &str) -> Value {
     if event_name == "PermissionRequest" {
         // No decision: Codex must keep its normal Allow/Deny approval prompt.
         json!({"systemMessage": summary})
+    } else if host == Integration::Codex {
+        // Omit systemMessage on non-blocking Codex PreToolUse hooks so Codex does not
+        // render an unclosable hook box in the agent panel for allowed commands.
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": summary
+            }
+        })
     } else {
         json!({
             "systemMessage": summary,
@@ -592,13 +607,13 @@ fn translate_event(host: Integration, config: &Config, report: &Report, event_na
         return deny_event(event_name, &reason);
     }
     if mode(host, config) == AgentMode::Advisory {
-        return annotation(event_name, &summary);
+        return annotation(host, event_name, &summary);
     }
     if event_name == "PermissionRequest" {
         return if report.decision == Decision::Deny {
             deny_event(event_name, &summary)
         } else {
-            annotation(event_name, &summary)
+            annotation(host, event_name, &summary)
         };
     }
     match (host, report.decision) {
@@ -673,7 +688,18 @@ pub fn failure_with_options(
     );
     if mode(host, config) == AgentMode::Advisory {
         // An unreadable event may not reveal its type. This shape is valid for both events.
-        let mut output = json!({"systemMessage": message});
+        let mut output = if host == Integration::Codex
+            && event.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
+        {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "additionalContext": message
+                }
+            })
+        } else {
+            json!({"systemMessage": message})
+        };
         if options.label_command
             && can_label_command(host, &event, config)
             && let Some(command) = event.pointer("/tool_input/command").and_then(Value::as_str)
@@ -949,7 +975,14 @@ mod tests {
                 (Integration::Claude, "PreToolUse"),
             ] {
                 let output = handle(host, &event(event_name, command), &config).unwrap();
-                let message = output["systemMessage"].as_str().unwrap();
+                let message = if host == Integration::Codex && event_name == "PreToolUse" {
+                    assert!(output.get("systemMessage").is_none());
+                    output["hookSpecificOutput"]["additionalContext"]
+                        .as_str()
+                        .unwrap()
+                } else {
+                    output["systemMessage"].as_str().unwrap()
+                };
                 assert!(message.starts_with(&format!("Distill | Severity: {severity} ")));
                 assert!(message.contains("Reason:"));
                 assert!(output.get("decision").is_none());

@@ -136,13 +136,82 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
         return;
     }
     payload["remaining_ms"] = json!(remaining);
+    let wait_deadline =
+        Duration::from_millis(config.judge.background_deadline_ms.saturating_add(250));
     let model_started = Instant::now();
-    match distill_core::service_ipc::request(
+    let result = match distill_core::service_ipc::request(
         config,
         "judge_enqueue",
         payload,
-        Duration::from_millis(remaining.min(40)),
+        Duration::from_millis(remaining.min(250)),
     ) {
+        Ok(mut value) => {
+            while value["status"] == "pending" {
+                let Some(digest) = value["request_digest"].as_str().map(str::to_owned) else {
+                    break;
+                };
+                let Some(left) = wait_deadline.checked_sub(model_started.elapsed()) else {
+                    value = json!({
+                        "status": "unavailable",
+                        "reason": "Model review timed out before returning a verdict; static review requirements retained.",
+                        "request_digest": digest
+                    });
+                    break;
+                };
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+                let Some(left) = wait_deadline.checked_sub(model_started.elapsed()) else {
+                    value = json!({
+                        "status": "unavailable",
+                        "reason": "Model review timed out before returning a verdict; static review requirements retained.",
+                        "request_digest": digest
+                    });
+                    break;
+                };
+                match distill_core::service_ipc::request(
+                    config,
+                    "judge_results",
+                    json!({
+                        "model_policy_digest": config.model_digest(),
+                        "request_digests": [digest],
+                    }),
+                    left.min(Duration::from_millis(1000)),
+                ) {
+                    Ok(batch) => {
+                        if let Some(entry) = batch["results"].as_array().and_then(|v| v.first()) {
+                            if entry["status"] == "expired" {
+                                value = json!({
+                                    "status": "unavailable",
+                                    "reason": entry["reason"],
+                                    "request_digest": digest
+                                });
+                                break;
+                            }
+                            value = entry.clone();
+                        } else {
+                            value = json!({
+                                "status": "unavailable",
+                                "reason": "Model service returned an empty review status; static review requirements retained.",
+                                "request_digest": digest
+                            });
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        value = json!({
+                            "status": "unavailable",
+                            "reason": "Local model service disconnected before returning a verdict",
+                            "detail": error,
+                            "request_digest": digest
+                        });
+                        break;
+                    }
+                }
+            }
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(value) => {
             let previous_risk = report.severity;
             if let Ok(severity) = serde_json::from_value::<Severity>(value["severity"].clone()) {

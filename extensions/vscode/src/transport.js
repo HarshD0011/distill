@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const MAX_BYTES = 32 * 1024 * 1024;
+const BROKER_VERSION = 10;
 
 function traceDirectory() {
   if (process.env.DISTILL_TRACE_DIR) return process.env.DISTILL_TRACE_DIR;
@@ -74,4 +75,4 @@ function rpc(endpoint, request, timeout = 3000) {
   });
 }
 
-module.exports = { MAX_BYTES, traceDirectory, processIdentity, endpointPath, secureDirectory, readEndpoint, rpc };
+module.exports = { BROKER_VERSION, MAX_BYTES, traceDirectory, processIdentity, endpointPath, secureDirectory, readEndpoint, rpc };

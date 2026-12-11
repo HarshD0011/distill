@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.16
+
+- Make macOS critical-command alerts compact, with native system typography, a short reason, and **Don't Allow** / **Allow Once** buttons.
+- Size the command preview to its contents and keep longer commands scrollable. Move full findings, directory, and optional AI explanation into a native **Details** disclosure.
+- Preserve explicit approval, Escape-to-deny, exact-command binding, and the existing timeout. Bundle CLI/service 0.5.14.
+
 ## 0.5.15
 
 - Add an opt-in **Critical descriptions** setting. GPT-6 Luna gives a short plain-language explanation of critical shell commands in the macOS approval dialog using the selected OpenAI-compatible connection.

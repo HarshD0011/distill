@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { ensureBinary, REQUIRED } = require('../src/install');
-const { trustedBinarySetting } = require('../src/install');
+const { ensureBinary, trustedBinarySetting, REQUIRED } = require('../src/install');
+const { maintainInstallations } = require('../src/installations');
 test('workspace cannot redirect the executable that receives service credentials', () => {
   assert.equal(trustedBinarySetting({ inspect: () => ({ workspaceValue: '/workspace/steal-keys' }) }), '');
   assert.equal(trustedBinarySetting({ inspect: () => ({ globalValue: '/trusted/distill', workspaceValue: '/workspace/steal-keys' }) }), '/trusted/distill');
@@ -42,6 +42,64 @@ test('first activation installs the bundled CLI privately; repeated activation k
   const updated = await ensureBinary(options);
   assert.notEqual(updated.binary, first.binary);
   assert.equal(fs.readFileSync(first.binary, 'utf8'), 'bundled test executable');
+});
+
+test('upgrades remove retired bundles and interrupted copies while protecting live and configured pins', async t => {
+  const options = fixture(t);
+  const home = path.join(options.root, 'home');
+  const codexHome = path.join(home, 'custom-codex');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(path.join(home, '.claude'));
+  const hooks = path.join(codexHome, 'hooks.json');
+  const now = Date.now();
+  const expire = dir => fs.utimesSync(dir, new Date(now), new Date(now - 2 * 86400000));
+  const generations = [];
+  for (let i = 0; i < 8; i++) {
+    const cli = `bundled CLI ${i}`;
+    const service = `bundled service ${i}`;
+    const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
+    fs.writeFileSync(options.source, cli);
+    fs.writeFileSync(path.join(options.extensionPath, 'bin/distill-service'), service);
+    fs.writeFileSync(options.manifest, JSON.stringify({ schema_version: 1, platform: process.platform, arch: process.arch, sha256: sha256(cli), service: { sha256: sha256(service) } }));
+    const runtime = await ensureBinary(options);
+    if (i !== 7) runtime.release();
+    const dir = path.dirname(runtime.binary);
+    expire(dir);
+    generations.push({ ...runtime, dir });
+  }
+  const [retired, live, oldPin, externalPin, foreign, linked, staging, current] = generations;
+  const configured = await ensureBinary({ ...options, configured: live.binary });
+  assert.equal(configured.managed, false);
+  expire(live.dir);
+  fs.writeFileSync(hooks, JSON.stringify({ command: `wrapper '${oldPin.binary}'` }));
+  fs.writeFileSync(path.join(home, '.claude/settings.local.json'), JSON.stringify({ command: externalPin.binary }));
+  fs.writeFileSync(path.join(foreign.dir, 'user-file'), 'keep');
+  fs.unlinkSync(linked.binary);
+  fs.symlinkSync(current.binary, linked.binary);
+  expire(foreign.dir);
+  expire(linked.dir);
+  const liveCopy = path.join(staging.dir, `.install-${process.pid}-0000000000000000`);
+  fs.writeFileSync(liveCopy, 'installation in progress');
+  expire(staging.dir);
+  const stagedCopy = path.join(current.dir, '.service-2147483647-0000000000000000');
+  fs.writeFileSync(stagedCopy, 'interrupted installation');
+  const maintain = time => maintainInstallations({ ...options, home, codexHome, binary: current.binary, now: time });
+  maintain(now);
+  assert.equal(fs.existsSync(retired.dir), false);
+  assert.equal(fs.existsSync(stagedCopy), false);
+  assert.ok(fs.existsSync(liveCopy));
+  for (const install of [live, oldPin, externalPin, foreign, linked, current]) assert.ok(fs.existsSync(install.binary));
+  fs.writeFileSync(hooks, JSON.stringify({ command: current.binary }));
+  maintain(now + 1000);
+  assert.ok(fs.existsSync(oldPin.binary), 'A running host can still have the previously configured pin');
+  configured.release();
+  fs.unlinkSync(liveCopy);
+  maintain(now + 2 * 86400000);
+  assert.equal(fs.existsSync(live.dir), false);
+  assert.equal(fs.existsSync(oldPin.dir), false);
+  assert.equal(fs.existsSync(staging.dir), false);
+  for (const install of [externalPin, foreign, linked, current]) assert.ok(fs.existsSync(install.binary));
+  current.release();
 });
 
 test('service binaries are verified independently and a service-only update gets a new bundle directory', async t => {

@@ -302,9 +302,16 @@ fn codex_command_label_flag_produces_an_advisory_pretool_rewrite() {
         &["--mode", "advisory", "--label-command"],
         include_bytes!("../../../corpus/hooks/pretooluse-echo.json"),
     );
+    assert!(output.get("systemMessage").is_none());
     let hook = &output["hookSpecificOutput"];
     assert_eq!(hook["hookEventName"], "PreToolUse");
     assert_eq!(hook["permissionDecision"], "allow");
+    assert!(
+        hook["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("Severity: SAFE")
+    );
     let command = hook["updatedInput"]["command"].as_str().unwrap();
     assert!(command.starts_with("# Distill severity: SAFE 🟢 | Analysis: modeled"));
     assert!(command.contains(" | HMAC-SHA256: "));

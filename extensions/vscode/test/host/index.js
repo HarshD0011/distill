@@ -33,7 +33,9 @@ async function smoke(driverContext) {
   const autoEvent = { hook_event_name:'PreToolUse', tool_name:'Bash', cwd:roots[0], tool_input:{command:'echo first-run',shell:'/bin/bash'} };
   const automatic = require('node:child_process').spawnSync('/bin/sh', ['-c', handler], { input:JSON.stringify(autoEvent), encoding:'utf8', timeout:10000 });
   assert.equal(automatic.status, 0, automatic.stderr);
-  assert.match(JSON.parse(automatic.stdout).systemMessage, /Severity: SAFE/);
+  const automaticPayload = JSON.parse(automatic.stdout);
+  assert.equal(automaticPayload.systemMessage, undefined);
+  assert.match(automaticPayload.hookSpecificOutput.additionalContext, /Severity: SAFE/);
   const otherRoot = path.join(path.dirname(roots[0]), 'other-workspace');
   fs.mkdirSync(otherRoot, { recursive: true });
   await rpc(endpoint, { action: 'register', roots: [otherRoot] });

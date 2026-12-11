@@ -590,7 +590,6 @@ fn serve(
         fs::remove_file(&lock).map_err(|e| e.to_string())?;
     }
     let mut lock_file = options.open(&lock).map_err(|e| e.to_string())?;
-    write!(lock_file, "{}", std::process::id()).map_err(|e| e.to_string())?;
     struct Cleanup(Vec<PathBuf>);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -601,7 +600,16 @@ fn serve(
     }
     let socket = dir.join("daemon.sock");
     let endpoint = dir.join("endpoint.json");
-    let _cleanup = Cleanup(vec![socket.clone(), endpoint.clone(), lock]);
+    let tmp = dir.join("endpoint.tmp");
+    let _cleanup = Cleanup(vec![socket.clone(), endpoint.clone(), tmp.clone(), lock]);
+    write!(lock_file, "{}", std::process::id()).map_err(|e| e.to_string())?;
+    // Only the lock holder publishes endpoints. Reuse the same staging name
+    // so a crash during publication cannot accumulate files across restarts.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
     if socket.exists() {
         fs::remove_file(&socket).map_err(|e| e.to_string())?;
     }
@@ -667,7 +675,6 @@ fn serve(
     let bytes=json!({"v":1,"socket":socket,"token":token,"pid":std::process::id(),"history_enabled":app.config.service.history_enabled,"judge_enabled":app.config.judge.enabled}).to_string();
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
-    let tmp = dir.join(format!("endpoint-{}.tmp", std::process::id()));
     options
         .open(&tmp)
         .and_then(|mut f| f.write_all(bytes.as_bytes()))

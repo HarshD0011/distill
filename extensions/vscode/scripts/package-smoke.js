@@ -36,7 +36,13 @@ async function main() {
       const handler = hooks.PreToolUse[0].hooks[0].command;
       const response = spawnSync('/bin/sh', ['-c', handler + ' --no-prompt'], { env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: workspace, tool_input: { command: 'echo package-smoke', shell: '/bin/bash' } }), encoding: 'utf8', timeout: 10000 });
       assert.equal(response.status, 0, response.stderr);
-      assert.match(JSON.parse(response.stdout).systemMessage, /Severity: SAFE/);
+      const payload = JSON.parse(response.stdout);
+      if (service.host === 'codex') {
+        assert.equal(payload.systemMessage, undefined);
+        assert.match(payload.hookSpecificOutput.additionalContext, /Severity: SAFE/);
+      } else {
+        assert.match(payload.systemMessage, /Severity: SAFE/);
+      }
     }
     assert.ok((await configureUserHooks(setup)).every(service => !service.changed));
     assert.equal(approvals, 1, 'An unchanged install must not prompt again');
