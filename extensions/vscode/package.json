@@ -1,8 +1,8 @@
 {
   "name": "distill-trace",
   "displayName": "Distill \u2014 Chat Command Trace",
-  "description": "Command safety checks and temporary chat traces for Codex and Claude Code. Includes the Distill CLI with guided hook setup.",
-  "version": "0.5.17",
+  "description": "Command safety checks and temporary chat traces for Codex, Claude Code, and Antigravity CLI. Bundles the Distill CLI with automatic tool discovery and approval-based hook setup.",
+  "version": "0.5.18",
   "publisher": "distill",
   "icon": "media/icon.png",
   "galleryBanner": {
@@ -12,15 +12,16 @@
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/harshdhiman/distill"
+    "url": "https://github.com/HarshD0011/distill"
   },
-  "homepage": "https://github.com/harshdhiman/distill#readme",
-  "bugs": { "url": "https://github.com/harshdhiman/distill/issues" },
-  "keywords": ["distill", "codex", "claude", "command safety", "hooks", "trace"],
+  "homepage": "https://github.com/HarshD0011/distill#readme",
+  "bugs": { "url": "https://github.com/HarshD0011/distill/issues" },
+  "keywords": ["distill", "codex", "claude", "antigravity", "command safety", "hooks", "trace", "security"],
   "engines": {
     "vscode": "^1.95.0"
   },
   "categories": [
+    "AI",
     "Other"
   ],
   "main": "./src/extension.js",

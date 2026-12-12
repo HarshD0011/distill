@@ -13,3 +13,15 @@ button:disabled { opacity: .55; cursor: default; }
 .hint, #llm-key-status { color: var(--vscode-descriptionForeground); font-size: 12px; margin: 0 0 8px; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.tools-panel { border: 1px solid var(--vscode-panel-border, var(--vscode-input-border, transparent)); border-radius: 4px; padding: 14px; margin: 16px 0 20px; background: var(--vscode-editorWidget-background, transparent); }
+.tools-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.tools-header h2 { font-size: 16px; font-weight: 500; margin: 0 0 4px; }
+.tools-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.tools-list { list-style: none; padding: 0; margin: 12px 0 8px; display: grid; gap: 8px; }
+.tool-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.25)); border-radius: 3px; }
+.tool-info { min-width: 0; }
+.tool-info .hint { margin: 4px 0 0; word-break: break-all; }
+.tool-badge { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 999px; font-size: 11px; vertical-align: middle; }
+.tool-badge.connected { background: var(--vscode-testing-iconPassed, #2ea043); color: #fff; }
+.tool-badge.pending { background: var(--vscode-editorWarning-foreground, #d29922); color: #111; }
+.tool-badge.missing { background: var(--vscode-badge-background, rgba(128, 128, 128, 0.3)); color: var(--vscode-badge-foreground, inherit); }

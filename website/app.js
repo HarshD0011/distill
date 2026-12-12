@@ -69,18 +69,20 @@ function initLogoIntro() {
         docking = true;
         word.classList.add('is-docking');
         root.classList.add('intro-revealing');
+        const scale = Math.min(to.width / from.width, to.height / from.height);
         flight = word.animate([
-          { transform:'translate3d(0,0,0) scale(1,1)' },
-          { transform:`translate3d(${to.left - from.left}px,${to.top - from.top}px,0) scale(${to.width / from.width},${to.height / from.height})` }
-        ], { duration:750, easing:'cubic-bezier(.76,0,.24,1)', fill:'forwards' });
+          { transform:'translate3d(0,0,0) scale(1)' },
+          { transform:`translate3d(${to.left - from.left}px,${to.top - from.top}px,0) scale(${scale})` }
+        ], { duration:680, easing:'cubic-bezier(.65,0,.35,1)', fill:'forwards' });
         flight.finished.then(finish, finish);
-        handoffTimer = setTimeout(finish, 800);
+        handoffTimer = setTimeout(finish, 760);
       } catch {
         finish();
       }
     }
 
     // Register recovery before making the rest of the page inert.
+    window.__distillIntroHandled = true;
     window.addEventListener('distill:intro-failsafe', finish);
     skip.addEventListener('click', finish);
     document.addEventListener('keydown', onKey);
@@ -96,8 +98,8 @@ function initLogoIntro() {
     intro.hidden = false;
     intro.classList.add('is-playing');
     skip.focus({ preventScroll:true });
-    // Keep the light animation at its original pace; leave the intro early.
-    sweepTimer = setTimeout(dock, 2200);
+    // Keep the light animation crisp, then dock smoothly into the header wordmark.
+    sweepTimer = setTimeout(dock, 1700);
   });
 }
 const logoIntroFinished = initLogoIntro();
@@ -166,20 +168,20 @@ function initCommandStory() {
     }
     command.textContent = '';
     phase('arriving');
-    timers.push(setTimeout(() => phase('typing'), 650));
+    timers.push(setTimeout(() => phase('typing'), 480));
     [...fullCommand].forEach((_, index) => {
       timers.push(setTimeout(() => {
         command.textContent = fullCommand.slice(0, index + 1);
-      }, 850 + index * 120));
+      }, 640 + index * 78));
     });
-    timers.push(setTimeout(() => phase('checking'), 1900));
-    timers.push(setTimeout(() => phase('danger'), 2700));
-    timers.push(setTimeout(finishSequence, 3350));
+    timers.push(setTimeout(() => phase('checking'), 1480));
+    timers.push(setTimeout(() => phase('danger'), 2150));
+    timers.push(setTimeout(finishSequence, 2700));
   }
 
   const clamp = value => Math.max(0, Math.min(1, value));
   const range = (value, start, end) => clamp((value - start) / (end - start));
-  const ease = value => value * value * (3 - 2 * value);
+  const ease = value => value * value * value * (value * (value * 6 - 15) + 10);
 
   function renderScroll() {
     pendingFrame = false;
@@ -203,7 +205,7 @@ function initCommandStory() {
     frame.style.setProperty('--chapter-y', `${103 * (1 - reveal)}%`);
     frame.style.setProperty('--journey-y', `${ease(range(progress, .12, .8)) * (narrow.matches ? 24 : 48)}px`);
     frame.style.setProperty('--journey-scale', (1 - reveal * .025).toFixed(4));
-    frame.style.setProperty('--journey-tilt', `${(narrow.matches ? 0 : -Math.sin(progress * Math.PI) * 1.8).toFixed(3)}deg`);
+    frame.style.setProperty('--journey-tilt', `${(narrow.matches ? 0 : -Math.sin(progress * Math.PI) * 1.1).toFixed(3)}deg`);
     frame.style.setProperty('--resolution-opacity', resolution.toFixed(3));
     frame.style.setProperty('--frame-label-opacity', ease(range(progress, .62, .82)).toFixed(3));
     frame.style.setProperty('--scroll-opacity', (1 - ease(range(progress, 0, .18))).toFixed(3));
@@ -245,12 +247,12 @@ initCommandStory();
 
 const panelAnimations = new WeakMap();
 function animatePanel(panel) {
-  if (!panel.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!panel?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   panelAnimations.get(panel)?.cancel();
   panelAnimations.set(panel, panel.animate([
-    { opacity: .8, transform: 'perspective(1200px) translateY(5px) rotateX(-2deg)' },
-    { opacity: 1, transform: 'perspective(1200px) translateY(0) rotateX(0deg)' }
-  ], { duration: 320, easing: 'cubic-bezier(.22,1,.36,1)' }));
+    { opacity: .72, transform: 'translate3d(0,6px,0)' },
+    { opacity: 1, transform: 'translate3d(0,0,0)' }
+  ], { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)' }));
 }
 
 // Examples are recorded CLI reports, not a browser implementation of the analyzer.
@@ -359,10 +361,15 @@ function notify(message) {
   toastTimer = setTimeout(() => toast.classList.remove('visible'), 3000);
 }
 document.querySelectorAll('[data-copy]').forEach(button => {
+  let resetTimer;
+  const originalLabel = button.textContent;
   button.addEventListener('click', async () => {
     const content = document.getElementById(button.dataset.copy);
     try {
       await navigator.clipboard.writeText(content.textContent);
+      button.textContent = 'Copied ✓';
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => { button.textContent = originalLabel; }, 1800);
       notify('Commands copied to clipboard');
     } catch {
       const selection = window.getSelection();
@@ -403,9 +410,13 @@ function initPageJourney() {
         revealObserver.unobserve(entry.target);
       });
     }, { threshold: .08, rootMargin: '0px 0px -7% 0px' });
-    targets.forEach((target, index) => {
+    const siblingOrder = new WeakMap();
+    targets.forEach(target => {
+      const parent = target.parentElement || document.body;
+      const order = siblingOrder.get(parent) || 0;
+      siblingOrder.set(parent, order + 1);
       target.dataset.reveal = '';
-      target.style.setProperty('--reveal-delay', `${index % 3 * 70}ms`);
+      target.style.setProperty('--reveal-delay', `${Math.min(order, 3) * 55}ms`);
       revealObserver.observe(target);
     });
     document.documentElement.classList.add('motion-ready');

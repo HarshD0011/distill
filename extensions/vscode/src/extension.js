@@ -2,9 +2,9 @@
 const vscode = require('vscode');
 const crypto = require('node:crypto');
 const { connectBroker } = require('./client');
-const { ensureBinary, trustedBinarySetting } = require('./install');
+const { ensureBinary, linkUserCli, trustedBinarySetting } = require('./install');
 const { maintainInstallations } = require('./installations');
-const { configureUserHooks } = require('./setup');
+const { SUPPORTED_HOSTS, configureUserHooks, inspectTools, nextStepMessage } = require('./setup');
 const { rpc } = require('./transport');
 const { SessionTitles } = require('./titles');
 const { normalizeDetails } = require('./assessments');
@@ -48,12 +48,24 @@ function activate(context) {
   const titleHome = vscode.workspace.getConfiguration('distill').get('codexHome', '') || undefined;
   const titles = new SessionTitles(titleHome);
   const roots = () => (vscode.workspace.workspaceFolders || []).map(folder => folder.uri).filter(uri => uri.scheme === 'file').map(uri => uri.fsPath);
-  const prepare = (force = false) => {
+  const formatServiceList = services => {
+    const names = services.map(service => service.name);
+    if (names.length <= 2) return names.join(' and ');
+    return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+  };
+  const approveServices = async services => {
+    const names = formatServiceList(services);
+    const choice = await vscode.window.showInformationMessage(`Connect ${names}?`, {
+      modal: true,
+      detail: 'Enable command safety checks and temporary chat traces. Distill will update your user hook settings. Review and trust the named Distill handlers in your agent before they can run.',
+    }, 'Connect Distill', 'Not Now');
+    return choice === 'Connect Distill';
+  };
+  const ensureRuntime = () => {
     if (disposed) return Promise.reject(new Error('Distill is inactive.'));
     if (vscode.env.remoteName || !['darwin', 'linux'].includes(process.platform)) {
       return Promise.reject(new Error('V1 supports local desktop VS Code on macOS and Linux.'));
     }
-    if (!vscode.workspace.isTrusted || !roots().length) return Promise.reject(new Error('Open a trusted local folder to record command traces.'));
     if (!runtimePromise) runtimePromise = ensureBinary({
       extensionPath: context.extensionPath,
       storagePath,
@@ -63,28 +75,51 @@ function activate(context) {
         if (disposed || releaseBinaries.has(runtime.binary)) runtime.release();
         else releaseBinaries.set(runtime.binary, runtime.release);
       }
+      if (!disposed) {
+        const cliDir = require('node:path').dirname(runtime.binary);
+        context.environmentVariableCollection?.prepend?.('PATH', `${cliDir}${require('node:path').delimiter}`);
+        if (runtime.managed && storagePath && typeof linkUserCli === 'function') {
+          runtime.cliLink = linkUserCli({ binary: runtime.binary, storagePath });
+        }
+      }
       return runtime;
     });
+    return runtimePromise;
+  };
+  const connectedRouterHosts = setups => {
+    const hosts = [...setups.map(setup => setup.host)];
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const os = require('node:os');
+    for (const host of SUPPORTED_HOSTS || ['codex', 'claude', 'antigravity']) {
+      if (!hosts.includes(host) && fs.existsSync(path.join(os.homedir(), '.config', 'distill', `hook-policy-v3-${host}.toml`))) {
+        hosts.push(host);
+      }
+    }
+    return hosts;
+  };
+  const prepare = (force = false) => {
+    if (disposed) return Promise.reject(new Error('Distill is inactive.'));
+    if (vscode.env.remoteName || !['darwin', 'linux'].includes(process.platform)) {
+      return Promise.reject(new Error('V1 supports local desktop VS Code on macOS and Linux.'));
+    }
+    if (!vscode.workspace.isTrusted || !roots().length) return Promise.reject(new Error('Open a trusted local folder to record command traces.'));
+    ensureRuntime();
     if (!hooksPromise) hooksPromise = setupQueue.catch(() => {}).then(() => runtimePromise).then(async runtime => {
       if (disposed) throw new Error('Distill is inactive.');
       if (storagePath) maintainInstallations({ storagePath, binary: runtime.binary, roots: roots() });
       const setups = await configureUserHooks({
         binary: runtime.binary, extensionPath: context.extensionPath, roots: roots(), force,
         isDirty: file => vscode.workspace.textDocuments.some(document => document.uri.fsPath === file && document.isDirty),
-        approve: async services => {
-          const names = services.map(service => service.name).join(' and ');
-          const choice = await vscode.window.showInformationMessage(`Connect ${names}?`, {
-            modal: true,
-            detail: 'Enable command safety checks and temporary chat traces. Distill will update your user hook settings. Review and trust the named Distill handlers in your agent before they can run.',
-          }, 'Connect Distill', 'Not Now');
-          return choice === 'Connect Distill';
-        },
+        approve: approveServices,
       });
       const changed = setups.filter(setup => setup.changed);
       if (changed.length) {
-        const next = changed.map(setup => setup.host === 'codex'
-          ? 'In Codex /hooks, review and trust “Distill for Codex”.'
-          : 'Restart or resume Claude Code to load “Distill for Claude Code”.').join(' ');
+        const next = changed.map(setup => typeof nextStepMessage === 'function'
+          ? nextStepMessage(setup.host)
+          : setup.host === 'codex'
+            ? 'In Codex /hooks, review and trust “Distill for Codex”.'
+            : 'Restart or resume Claude Code to load “Distill for Claude Code”.').filter(Boolean).join(' ');
         void vscode.window.showInformationMessage(`Distill is installed and connected. ${next}`);
       }
       let router;
@@ -93,10 +128,7 @@ function activate(context) {
       catch (error) { router = { enabled: false }; settingsError = error; }
       try {
         if (disposed) throw new Error('Distill is inactive.');
-        const routerHosts = [...setups.map(setup => setup.host)];
-        if (!routerHosts.includes('antigravity') && require('node:fs').existsSync(require('node:path').join(require('node:os').homedir(), '.config', 'distill', 'hook-policy-v3-antigravity.toml'))) {
-          routerHosts.push('antigravity');
-        }
+        const routerHosts = connectedRouterHosts(setups);
         routerState = await syncRouter({ binary: runtime.binary, hosts: routerHosts, router, env: { ...credentials.environment(router), DISTILL_SERVICE_OWNER_PID: String(process.pid) }, credential: router.enabled ? await credentials.handoff(router) : undefined, restart: restartRouter });
         restartRouter = false;
         if (settingsError) void vscode.window.showErrorMessage(`Distill LLM router disabled: ${settingsError.message}`);
@@ -179,6 +211,36 @@ function activate(context) {
   };
   const routerSettings = createRouterSettings(vscode, context, {
     configuration: () => vscode.workspace.getConfiguration('distill'), credentials,
+    inspectTools: async () => {
+      if (typeof inspectTools !== 'function') return { cliInstalled: false, tools: [] };
+      const runtime = await ensureRuntime();
+      const tools = await inspectTools({ binary: runtime.binary, extensionPath: context.extensionPath, roots: roots() });
+      return { cliInstalled: true, cliPath: runtime.cliLink || runtime.binary, tools };
+    },
+    connectTools: async hosts => {
+      const runtime = await ensureRuntime();
+      const targetHosts = Array.isArray(hosts) && hosts.length ? hosts : undefined;
+      const setups = await configureUserHooks({
+        binary: runtime.binary,
+        extensionPath: context.extensionPath,
+        roots: roots(),
+        ...(targetHosts ? { hosts: targetHosts } : {}),
+        force: false,
+        isDirty: file => vscode.workspace.textDocuments.some(document => document.uri.fsPath === file && document.isDirty),
+        approve: approveServices,
+      });
+      const changed = setups.filter(setup => setup.changed);
+      if (changed.length) {
+        const router = readRouterSettings(vscode.workspace.getConfiguration('distill'));
+        const routerHosts = connectedRouterHosts(setups);
+        routerState = await syncRouter({ binary: runtime.binary, hosts: routerHosts, router, env: { ...credentials.environment(router), DISTILL_SERVICE_OWNER_PID: String(process.pid) }, credential: router.enabled ? await credentials.handoff(router) : undefined, restart: true });
+        void view?.webview.postMessage({ type: 'router-state', router: publicRouterState() });
+        const next = changed.map(setup => typeof nextStepMessage === 'function' ? nextStepMessage(setup.host) : '').filter(Boolean).join(' ');
+        void vscode.window.showInformationMessage(`Distill is installed and connected. ${next}`);
+      }
+      hooksPromise = null;
+      return { setups, changed: changed.length };
+    },
     apply: async (values, router, apiKey) => {
       if (apiKey !== undefined && typeof apiKey !== 'string') throw new Error('Invalid API key.');
       if (apiKey) await credentials.save(router, apiKey);
