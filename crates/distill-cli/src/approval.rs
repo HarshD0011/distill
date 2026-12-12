@@ -17,12 +17,22 @@ pub fn finish(args: &[String], input: &[u8], bytes: &[u8]) -> Result<Vec<u8>, St
     if report["severity"] == "critical" {
         let event: Value = serde_json::from_slice(input).map_err(|e| e.to_string())?;
         let (host, config, no_prompt) = configuration(args)?;
-        if event["tool_name"] != "Bash" {
+        let is_shell_tool = event["tool_name"] == "Bash"
+            || (host == Integration::Antigravity
+                && event.pointer("/toolCall/name").and_then(Value::as_str) == Some("run_command"));
+        if !is_shell_tool {
             // A shell approval dialog cannot bind or review a direct editor-tool
             // payload. Protected direct edits retain their explicit denial.
-            response["systemMessage"] = json!(
-                "Distill | Severity: CRITICAL | Protected direct file edit denied. Review and manage agent hook/security configuration manually."
-            );
+            if host == Integration::Antigravity {
+                response = json!({
+                    "decision": "deny",
+                    "reason": "Distill | Severity: CRITICAL | Protected operation denied. Review and manage agent hook/security configuration manually."
+                });
+            } else {
+                response["systemMessage"] = json!(
+                    "Distill | Severity: CRITICAL | Protected direct file edit denied. Review and manage agent hook/security configuration manually."
+                );
+            }
             if config.recording_enabled() {
                 let _ = distill_agents::trace::assessment_value(
                     host,
@@ -70,13 +80,13 @@ fn configuration(args: &[String]) -> Result<(Integration, Config, bool), String>
     let cli =
         Cli::try_parse_from(std::iter::once("distill".to_string()).chain(args.iter().cloned()))
             .map_err(|e| e.to_string())?;
-    let Commands::Hook {
+    let Some(Commands::Hook {
         host,
         config,
         mode,
         no_prompt,
         ..
-    } = cli.command
+    }) = cli.command
     else {
         return Err("Expected a hook invocation".into());
     };
@@ -85,24 +95,42 @@ fn configuration(args: &[String]) -> Result<(Integration, Config, bool), String>
         match host {
             crate::Host::Codex => config.agents.codex.mode = mode.into(),
             crate::Host::Claude => config.agents.claude.mode = mode.into(),
+            crate::Host::Antigravity => config.agents.antigravity.mode = mode.into(),
         }
     }
     Ok((host.into(), config, no_prompt))
 }
 
+fn is_antigravity_event(event: &Value) -> bool {
+    event.get("hookEventName").is_some()
+        || event.pointer("/toolCall/name").and_then(Value::as_str) == Some("run_command")
+}
+
+fn event_command(event: &Value) -> Option<&str> {
+    if is_antigravity_event(event) {
+        event
+            .pointer("/toolCall/args/CommandLine")
+            .and_then(Value::as_str)
+    } else {
+        event.pointer("/tool_input/command").and_then(Value::as_str)
+    }
+}
+
 fn verify_bindings(event: &Value, report: &Value, config: &Config) -> Result<(), String> {
-    if event["tool_name"] != "Bash"
-        || !matches!(
-            event["hook_event_name"].as_str(),
-            Some("PreToolUse" | "PermissionRequest")
-        )
-    {
+    let valid_event = if is_antigravity_event(event) {
+        event.pointer("/toolCall/name").and_then(Value::as_str) == Some("run_command")
+            && event["hookEventName"].as_str() == Some("PreToolUse")
+    } else {
+        event["tool_name"] == "Bash"
+            && matches!(
+                event["hook_event_name"].as_str(),
+                Some("PreToolUse" | "PermissionRequest")
+            )
+    };
+    if !valid_event {
         return Err("Approval event is not a supported command invocation".into());
     }
-    let command = event
-        .pointer("/tool_input/command")
-        .and_then(Value::as_str)
-        .ok_or("Approval command is missing")?;
+    let command = event_command(event).ok_or("Approval command is missing")?;
     let command = distill_agents::authenticated_command(command, config);
     if report["command_digest"] != sha256(command.as_bytes())
         || report["policy_digest"] != config.digest()
@@ -148,12 +176,13 @@ fn decide(
         }
         if response.pointer("/hookSpecificOutput/permissionDecision") != Some(&json!("deny"))
             && response.pointer("/hookSpecificOutput/decision/behavior") != Some(&json!("deny"))
+            && response.get("decision") != Some(&json!("deny"))
         {
             return Err("Critical assessment did not contain a valid pending denial".into());
         }
         verify_bindings(event, report, config)?;
         let command = distill_agents::authenticated_command(
-            event["tool_input"]["command"].as_str().unwrap(),
+            event_command(event).ok_or("Approval command is missing")?,
             config,
         );
         let prompt = prompt(command, report, response)?;
@@ -164,12 +193,15 @@ fn decide(
         verify_bindings(event, report, config)?;
         Ok(())
     })();
-    let summary = response["systemMessage"]
-        .as_str()
+    let summary = response
+        .get("systemMessage")
+        .or_else(|| response.get("reason"))
+        .and_then(Value::as_str)
         .unwrap_or("Distill | Severity: CRITICAL")
         .split("\nExplicit human approval required.")
         .next()
         .unwrap();
+    let antigravity = is_antigravity_event(event);
     let event_name = if event["hook_event_name"] == "PermissionRequest" {
         "PermissionRequest"
     } else {
@@ -183,7 +215,9 @@ fn decide(
             report["policy_decision"] = report["decision"].clone();
             report["decision"] = json!("allow");
             report["human_approval"] = json!({"status":"approved_once", "method":"native_dialog"});
-            if event_name == "PermissionRequest" {
+            if antigravity {
+                json!({"decision": "allow", "reason": message})
+            } else if event_name == "PermissionRequest" {
                 json!({"systemMessage": message, "hookSpecificOutput": {"hookEventName": event_name, "decision": {"behavior": "allow"}}})
             } else {
                 json!({"systemMessage": message, "hookSpecificOutput": {"hookEventName": event_name, "permissionDecision": "allow", "permissionDecisionReason": message, "additionalContext": message}})
@@ -193,7 +227,9 @@ fn decide(
             let message =
                 format!("{summary}\nHuman approval not granted: {reason}. Command not executed.");
             report["human_approval"] = json!({"status":"not_granted", "reason":reason});
-            if event_name == "PermissionRequest" {
+            if antigravity {
+                json!({"decision": "deny", "reason": message})
+            } else if event_name == "PermissionRequest" {
                 json!({"systemMessage": message, "hookSpecificOutput": {"hookEventName": event_name, "decision": {"behavior": "deny", "message": message}}})
             } else {
                 distill_agents::deny(Integration::Codex, &message)
@@ -205,7 +241,16 @@ fn decide(
 fn visible(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{061c}'
+                        | '\u{feff}'
+                )
+            {
                 c.escape_debug().to_string()
             } else {
                 c.to_string()
@@ -269,7 +314,7 @@ fn command_description(config: &Config, prompt: &ApprovalPrompt) -> Option<Strin
         config,
         "describe_critical",
         json!({"command":prompt.command_source,"cwd":prompt.cwd_source,"reason":prompt.reason,"severity":"critical","model_policy_digest":config.model_digest()}),
-        std::time::Duration::from_millis(2000),
+        std::time::Duration::from_secs(2),
     ).ok()?;
     if result["status"] != "description" || result["model"] != "gpt-6-luna" {
         return None;
@@ -336,8 +381,8 @@ fn native_dialog(prompt: &ApprovalPrompt, config: &Config) -> Result<bool, Strin
                 }
                 return dialog_result(status.success() && received.try_recv() == Ok(true), &output);
             }
-            Ok(None) if started.elapsed() < Duration::from_secs(120) => {
-                std::thread::sleep(Duration::from_millis(20))
+            Ok(None) if started.elapsed() < Duration::from_mins(2) => {
+                std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
                 let _ = child.kill();

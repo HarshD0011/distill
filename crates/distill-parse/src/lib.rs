@@ -15,13 +15,17 @@ pub enum Token {
 
 /// Normalize literal quoting and whitespace for retry correlation only.
 /// Different operands/program text must not collapse into a shared uncertainty class.
+#[must_use]
 pub fn retry_fingerprint(input: &str) -> String {
-    let normalized = lex(input)
-        .map(|tokens| format!("{tokens:?}"))
-        .unwrap_or_else(|_| input.into());
+    let normalized = lex(input).map_or_else(|_| input.into(), |tokens| format!("{tokens:?}"));
     distill_core::sha256(normalized.as_bytes())
 }
 
+/// Lex shell input into a stream of words and operators.
+///
+/// # Errors
+/// Returns an error if the input contains an unterminated quote or escape.
+#[allow(clippy::too_many_lines)]
 pub fn lex(input: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = Vec::new();
@@ -205,12 +209,14 @@ fn is_op(c: char) -> bool {
     matches!(c, ';' | '\n' | '|' | '&' | '>' | '<' | '(' | ')')
 }
 
+#[must_use]
 pub fn is_assignment(word: &Word) -> bool {
     word.text.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
 
+#[must_use]
 pub fn command_name(tokens: &[Token]) -> Option<String> {
     tokens.iter().find_map(|t| match t {
         Token::Word(w) if !is_assignment(w) => {
@@ -262,7 +268,7 @@ mod tests {
             .iter()
             .filter_map(|token| match token {
                 Token::Word(word) => Some(word),
-                _ => None,
+                Token::Op(_) => None,
             })
             .collect();
         assert!(words[1].tilde_expansion);
@@ -300,7 +306,7 @@ mod tests {
                     .into_iter()
                     .filter_map(|token| match token {
                         super::Token::Word(word) => Some(word.text),
-                        _ => None,
+                        super::Token::Op(_) => None,
                     })
                     .skip(2)
                     .collect::<Vec<_>>();

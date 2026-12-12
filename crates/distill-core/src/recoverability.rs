@@ -1,6 +1,8 @@
 //! Read-only Git index v2/v3 inspection. Never invokes Git, hooks, filters, or fsmonitor.
 use sha1::{Digest, Sha1};
+use std::io::Read;
 use std::path::Path;
+#[must_use]
 pub fn tracked_clean(path: &Path) -> Option<bool> {
     let root = path
         .ancestors()
@@ -9,7 +11,6 @@ pub fn tracked_clean(path: &Path) -> Option<bool> {
     let budget = crate::AnalysisBudget::new(50);
     let (source, _) = crate::read_snapshot(path, &budget, 64 * 1024).ok()?;
     let index = std::fs::File::open(root.join(".git/index")).ok()?;
-    use std::io::Read;
     if index.metadata().ok()?.len() > 1024 * 1024 {
         return None;
     }

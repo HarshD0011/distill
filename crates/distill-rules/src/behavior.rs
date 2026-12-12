@@ -8,9 +8,16 @@ pub struct BehaviorVerdict {
 
 /// One policy for equivalent operations in every supported language and shell.
 /// The caller remains responsible for coverage and unresolved execution risk.
+#[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn evaluate_behavior(behavior: &Behavior, policy: &EffectPolicy) -> BehaviorVerdict {
-    use EffectKind::*;
-    use TargetClass::*;
+    use EffectKind::{
+        Connect, Database, Execute, FileDelete, FileRead, FileWrite, NetworkReceive, NetworkSend,
+    };
+    use TargetClass::{
+        BuildArtifact, Null, OutsideWorkspace, Protected, Regenerable, Secret, Source, Startup,
+        Unresolved,
+    };
     if behavior.kind == Database {
         return evaluate_database(behavior, policy);
     }

@@ -61,7 +61,7 @@ test('the shipped LLM settings button opens the masked settings form, with advan
   const mocks = {
     vscode,
     './install': { trustedBinarySetting: nativeRequire('./install').trustedBinarySetting, ensureBinary: async () => ({ binary: '/trusted/distill' }) },
-    './setup': { configureUserHooks: async options => { assert.equal(options.debugLog, ''); return [{ host: 'codex', changed: false }]; } },
+    './setup': { configureUserHooks: async options => { assert.equal(options.debugLog, undefined); return [{ host: 'codex', changed: false }]; } },
     './router': { readRouterSettings: nativeRequire('./router').readRouterSettings, syncRouter: async ({ router }) => { routedModels.push(router.model); routedEfforts.push(router.reasoning_effort); routedApiModes.push(router.api_mode); return { enabled: false, running: false, model: router.model }; } },
     './client': { connectBroker: async () => ({ broker_version: 7, instance_id: 'test-recorder' }) },
     './transport': { rpc: async () => ({ version: 1, sessions: [], page: { sessionKey: '', offset: 0, limit: 100, total: 0 } }) },

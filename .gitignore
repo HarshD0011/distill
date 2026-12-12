@@ -76,3 +76,7 @@ distill_complete_architecture.md
 /timeout-*
 *.env
 *.mp4
+
+# Local Graphify code graph metadata (never commit)
+graphify-out/
+.graphify*

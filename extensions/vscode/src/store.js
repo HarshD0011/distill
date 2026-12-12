@@ -80,7 +80,7 @@ class TraceStore {
   }
 
   record(event) {
-    if (!event || event.protocol !== 1 || !['codex', 'claude'].includes(event.source)
+    if (!event || event.protocol !== 1 || !['codex', 'claude', 'antigravity'].includes(event.source)
         || !['assessment', 'completion'].includes(event.kind)
         || !['session_id', 'tool_use_id', 'command', 'session_cwd'].every(key => typeof event[key] === 'string' && event[key].length)
         || !Number.isFinite(event.timestamp)) throw new Error('Invalid trace event');

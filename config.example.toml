@@ -71,6 +71,9 @@ timeout_ms = 30000
 [agents.claude]
 mode = "advisory"
 
+[agents.antigravity]
+mode = "strict"
+
 [service]
 # Independent opt-in. The security ledger above is not command history.
 history_enabled = false

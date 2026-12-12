@@ -1,5 +1,10 @@
 name: checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
 jobs:
   test:
     strategy:
@@ -7,14 +12,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -24,13 +33,16 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_design_tools.py
       - run: python3 scripts/evaluate_corpus.py corpus/reviewed-seed.jsonl --output /tmp/distill-evaluation.json --check
       - run: make smoke
-      - run: npm run check && npm test
+      - run: npm ci && npm run check && npm test
         working-directory: extensions/vscode
       - run: python3 scripts/validate_specs.py
   fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-fuzz --locked
       - run: cargo fuzz run shell -- -max_total_time=30 -timeout=2 -rss_limit_mb=1024

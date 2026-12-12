@@ -143,7 +143,7 @@ impl Analyzer<'_> {
                 );
             }
             _ => {
-                self.unresolved_program("Python invocation or standard-input source is unresolved")
+                self.unresolved_program("Python invocation or standard-input source is unresolved");
             }
         }
     }
@@ -338,11 +338,13 @@ impl Analyzer<'_> {
                     self.inspect_program(language, &input.text, None);
                 }
                 Some(_) => {
-                    self.unresolved_program("Node stdin contains unresolved shell expansions")
+                    self.unresolved_program("Node stdin contains unresolved shell expansions");
                 }
                 None => self.unresolved_program("Node standard-input source is unavailable"),
             },
-            _ => self.unresolved_program("Node eval source is dynamic"),
+            Target::Code(_) => {
+                self.unresolved_program("Node eval source is dynamic");
+            }
         }
     }
 
@@ -379,8 +381,11 @@ impl Analyzer<'_> {
             [run, flag, file] if run.text == "run" && flag.text == "-mod=readonly" => Some(file),
             _ => None,
         };
-        if let Some(file) = files.filter(|file| file.text.ends_with(".go"))
-            && !args.iter().any(|arg| arg.dynamic)
+        if let Some(file) = files.filter(|file| {
+            std::path::Path::new(&file.text)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("go"))
+        }) && !args.iter().any(|arg| arg.dynamic)
         {
             self.inspect_file(Language::Go, file);
         } else {
@@ -407,7 +412,10 @@ impl Analyzer<'_> {
         };
         let language = if rust {
             Language::Rust
-        } else if source.text.ends_with(".c") {
+        } else if std::path::Path::new(&source.text)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("c"))
+        {
             Language::C
         } else {
             Language::Cpp

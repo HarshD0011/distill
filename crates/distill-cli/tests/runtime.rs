@@ -95,7 +95,9 @@ fn user_setup_is_pinned_idempotent_and_never_edits_project_hooks() {
     let hook = value["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
-    assert!(hook.contains("--sha256"));
+    assert!(!hook.contains("python3"));
+    assert!(hook.starts_with("/usr/bin/env -u LD_PRELOAD"));
+    assert!(hook.contains("hook codex"));
     assert!(!hook.contains("--label-command"));
     assert!(!hook.contains("--workspace-root"));
     assert!(hook.contains("--debug-log"));
@@ -119,35 +121,24 @@ fn user_setup_is_pinned_idempotent_and_never_edits_project_hooks() {
     let retained: toml::Value = toml::from_str(&fs::read_to_string(&policy_file).unwrap()).unwrap();
     assert_eq!(retained["policy"]["high"].as_str(), Some("deny"));
     assert_eq!(fs::read_to_string(&legacy).unwrap(), legacy_bytes);
-    use std::{io::Write, process::Stdio};
-    let mut launcher = Command::new("/usr/bin/python3")
-        .arg("-I")
-        .arg(home.join(".config/distill/hook-launcher.py"))
-        .args([
-            "--binary",
-            env!("CARGO_BIN_EXE_distill"),
-            "--sha256",
-            "invalid",
-            "hook",
-            "codex",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    launcher
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(br#"{"hook_event_name":"PermissionRequest"}"#)
-        .unwrap();
-    let rejected = launcher.wait_with_output().unwrap();
-    assert_eq!(rejected.status.code(), Some(2));
-    let rejected: Value = serde_json::from_slice(&rejected.stdout).unwrap();
-    assert_eq!(
-        rejected["hookSpecificOutput"]["decision"]["behavior"],
-        "deny"
+    assert!(!home.join(".config/distill/hook-launcher.py").exists());
+
+    // Also verify pure-Rust Antigravity CLI global setup (PreToolUse + Stop).
+    let agy = cli(&root).args(["setup", "agy"]).output().unwrap();
+    assert!(
+        agy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&agy.stderr)
     );
+    let agy_hooks: Value =
+        serde_json::from_slice(&fs::read(home.join(".gemini/config/hooks.json")).unwrap()).unwrap();
+    assert_eq!(agy_hooks["distill"]["enabled"], true);
+    assert_eq!(
+        agy_hooks["distill"]["PreToolUse"][0]["matcher"],
+        "run_command"
+    );
+    assert!(agy_hooks["distill"]["Stop"][0]["command"].is_string());
+
     assert_eq!(
         fs::read_to_string(root.join("workspace/.codex/hooks.json")).unwrap(),
         "{\"hooks\":{}}\n"

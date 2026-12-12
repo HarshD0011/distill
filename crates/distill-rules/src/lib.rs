@@ -8,6 +8,8 @@ pub mod catalog;
 mod token_trie;
 pub use behavior::{BehaviorVerdict, evaluate_behavior};
 
+#[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn score(
     request: &AnalyzeRequest,
     mut draft: AnalysisDraft,
@@ -81,7 +83,7 @@ pub fn score(
                     }
                     match regex::Regex::new(&format!("^(?:{})$", rule.pattern)) {
                         Ok(pattern) if pattern.is_match(&request.command.text) => {
-                            severity = severity.max(rule.severity)
+                            severity = severity.max(rule.severity);
                         }
                         Err(_) => {
                             severity = severity.max(Severity::High);
@@ -240,13 +242,13 @@ mod tests {
             session_id: None,
             source: Integration::Cli,
             budget_ms: 900,
-            context: Default::default(),
+            context: distill_core::ExecutionContext::default(),
         }
     }
 
     fn empty_draft(summary: CoverageSummary, severity: Option<Severity>) -> AnalysisDraft {
         AnalysisDraft {
-            graph: Default::default(),
+            graph: distill_core::CommandGraph::default(),
             context_evidence: Vec::new(),
             inspected_files: Vec::new(),
             findings: Vec::new(),

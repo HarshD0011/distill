@@ -56,7 +56,8 @@ class SessionTitles {
       const indexed = session.source === 'codex' ? this.titles.get(session.id)?.title : '';
       const supplied = cleanTitle(session.title);
       const date = new Date(session.startedAt ?? session.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-      return { ...session, title: indexed || supplied || `${session.source === 'codex' ? 'Codex' : 'Claude'} chat · ${date}` };
+      const label = session.source === 'codex' ? 'Codex' : session.source === 'antigravity' ? 'Antigravity' : 'Claude';
+      return { ...session, title: indexed || supplied || `${label} chat · ${date}` };
     });
   }
 

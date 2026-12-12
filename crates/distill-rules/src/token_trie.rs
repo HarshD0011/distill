@@ -108,7 +108,7 @@ impl TokenTrie {
         if let Some(child) = self.step(index, byte) {
             return child;
         }
-        let child = self.nodes.len() as u32;
+        let child = u32::try_from(self.nodes.len()).expect("token trie size fits in u32");
         self.nodes.push(TokenNode {
             edges: Vec::new(),
             rule: 0,

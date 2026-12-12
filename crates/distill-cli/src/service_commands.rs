@@ -88,6 +88,7 @@ pub fn export_data(path: Option<PathBuf>, mut params: Value) -> Result<Value, St
         json!({"schema_version":1,"events":events,"feedback":feedback.into_values().collect::<Vec<_>>(),"truncated":truncated,"scope":"Paged retained observations; concurrent additions can change pagination. Missing completion does not establish rejection."}),
     )
 }
+#[allow(clippy::too_many_lines)]
 pub fn manage(
     action: Action,
     path: Option<PathBuf>,
@@ -110,7 +111,7 @@ pub fn manage(
     };
     match action {
         Action::Status => Ok(
-            match service_ipc::request(&config, "hello", json!({}), Duration::from_millis(100)) {
+            match service_ipc::request(&config, "hello", json!({}), Duration::from_millis(250)) {
                 Ok(mut v) => {
                     v["running"] = json!(true);
                     v
@@ -175,6 +176,9 @@ pub fn manage(
             {
                 command.arg("--owner-pid").arg(owner.to_string());
             }
+            if let Some(log_path) = std::env::var_os("DISTILL_TEST_LOG").filter(|v| !v.is_empty()) {
+                command.arg("--debug-log").arg(log_path);
+            }
             command
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -222,6 +226,7 @@ pub fn manage(
 }
 
 pub fn markdown(result: &Value) -> String {
+    use std::fmt::Write;
     let mut output = String::from(
         "# Distill session audit\n\nRetained observations. Missing completion does not establish rejection.\n\n",
     );
@@ -236,30 +241,44 @@ pub fn markdown(result: &Value) -> String {
                 .max(3)
                 + 1,
         );
-        output.push_str(&format!(
+        let _ = write!(
+            output,
             "## {} · {}\n\n{fence}sh\n{command}\n{fence}\n\n",
             event["kind"].as_str().unwrap_or("event"),
             event["report"]["impact_severity"]
                 .as_str()
                 .unwrap_or("unknown")
-        ));
+        );
     }
     output
 }
 
 fn selected_config(path: Option<PathBuf>) -> Option<PathBuf> {
-    path.or_else(|| {
-        std::env::var_os("HOME").and_then(|home| {
-            let home = PathBuf::from(home);
-            [
-                crate::setup::policy_path(&home, "codex"),
-                home.join(".config/distill/hook-policy-v2-codex.toml"),
-                home.join(".config/distill/hook-policy-codex.toml"),
-            ]
-            .into_iter()
-            .find(|path| path.is_file())
+    if let Some(explicit) = path {
+        return explicit.is_file().then_some(explicit);
+    }
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.extend([
+            crate::setup::policy_path(&home, "codex"),
+            crate::setup::policy_path(&home, "antigravity"),
+            crate::setup::policy_path(&home, "claude"),
+            home.join(".config/distill/hook-policy-v2-codex.toml"),
+            home.join(".config/distill/hook-policy-codex.toml"),
+        ]);
+    }
+    if let Some(default) = distill_core::default_config_path() {
+        candidates.push(default);
+    }
+    let existing: Vec<PathBuf> = candidates.into_iter().filter(|p| p.is_file()).collect();
+    // Prefer a policy that actually enables the optional service or LLM judge,
+    // so an unconfigured sibling host (e.g., Antigravity with judge disabled)
+    // never shadows an enabled Codex/Claude router policy.
+    existing
+        .iter()
+        .find(|p| {
+            Config::load(Some(p)).is_ok_and(|cfg| cfg.judge.enabled || cfg.service.history_enabled)
         })
-    })
-    .or_else(distill_core::default_config_path)
-    .filter(|v| v.is_file())
+        .cloned()
+        .or_else(|| existing.into_iter().next())
 }

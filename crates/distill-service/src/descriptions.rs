@@ -41,7 +41,7 @@ fn explanation(response: &Value) -> Result<String, String> {
 }
 
 impl App {
-    pub(super) fn describe_critical(&self, params: Value) -> Result<Value, String> {
+    pub(super) fn describe_critical(&self, params: &Value) -> Result<Value, String> {
         if !self.config.judge.enabled || !self.config.judge.critical_descriptions {
             return Err("Critical descriptions are disabled".into());
         }
@@ -77,7 +77,7 @@ impl App {
             .lock()
             .map_err(|_| "Cache unavailable")?
             .get(&key)
-            && created.elapsed() < Duration::from_secs(60)
+            && created.elapsed() < Duration::from_mins(1)
         {
             let mut value = value.clone();
             value["cached"] = json!(true);
@@ -94,7 +94,7 @@ impl App {
             self.config.judge.background_deadline_ms.min(1800),
         ))
         .send()
-        .map_err(providers::transport_error)?;
+        .map_err(|e| providers::transport_error(&e))?;
         if !response.status().is_success() {
             return Err("Command explanation is unavailable".into());
         }
@@ -122,14 +122,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn response(text: Value) -> Value {
+    fn response(text: &Value) -> Value {
         json!({"choices":[{"finish_reason":"stop","message":{"content":text.to_string()}}]})
     }
     #[test]
     fn explanations_are_bounded_plain_text_and_never_accept_verdict_fields() {
         assert_eq!(
             explanation(&response(
-                json!({"explanation":"Deletes files.\nThis cannot be undone."})
+                &json!({"explanation":"Deletes files.\nThis cannot be undone."})
             ))
             .unwrap(),
             "Deletes files. This cannot be undone."
@@ -140,9 +140,9 @@ mod tests {
             json!({"explanation":"hidden\u{202e}text"}),
             json!({"explanation":"Fine", "decision":"allow"}),
         ] {
-            assert!(explanation(&response(invalid)).is_err());
+            assert!(explanation(&response(&invalid)).is_err());
         }
-        let mut refused = response(json!({"explanation":"Fine"}));
+        let mut refused = response(&json!({"explanation":"Fine"}));
         refused["choices"][0]["message"]["refusal"] = json!("refused");
         assert!(explanation(&refused).is_err());
     }

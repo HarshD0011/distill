@@ -1149,7 +1149,8 @@ impl RuleSet {
         let rules = CATALOG;
         let mut trie = TokenTrie::new();
         for (index, rule) in rules.iter().enumerate() {
-            trie.insert(rule.path, (index + 1) as u16);
+            let id = u16::try_from(index + 1).expect("catalog size fits in u16");
+            trie.insert(rule.path, id);
         }
         for flag in [
             "--force",
@@ -1214,9 +1215,11 @@ fn rules() -> &'static RuleSet {
     RULES.get_or_init(RuleSet::load)
 }
 
+#[must_use]
 pub fn considers(tokens: &[&str]) -> Vec<FiredRule> {
     rules().considers(tokens)
 }
+#[must_use]
 pub fn recognizes(prefix: &[&str], token: &str) -> bool {
     rules().recognizes(prefix, token)
 }

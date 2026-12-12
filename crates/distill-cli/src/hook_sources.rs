@@ -7,25 +7,36 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[allow(clippy::too_many_lines)]
 pub fn inspect(host: &str, workspaces: &[PathBuf]) -> Result<Value, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or("HOME is unavailable")?;
-    let user = if host == "codex" {
-        std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"))
-    } else {
-        home.join(".claude")
+    let user = match host {
+        "codex" => {
+            std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from)
+        }
+        "antigravity" => home.join(".gemini/config"),
+        _ => home.join(".claude"),
     };
     let mut directories = vec![(user, "user")];
+    if host == "antigravity" {
+        let plugin_dir = home.join(".gemini/config/plugins/distill");
+        if plugin_dir.exists() {
+            directories.push((plugin_dir, "user"));
+        }
+    }
     let mut seen = BTreeSet::new();
     for workspace in workspaces {
         if !workspace.is_absolute() {
             return Err("Workspace roots must be absolute".into());
         }
         for ancestor in workspace.ancestors() {
-            let directory = ancestor.join(if host == "codex" { ".codex" } else { ".claude" });
+            let directory = ancestor.join(match host {
+                "codex" => ".codex",
+                "antigravity" => ".agents",
+                _ => ".claude",
+            });
             if seen.insert(directory.clone()) {
                 directories.push((directory, "project"));
             }
@@ -39,10 +50,10 @@ pub fn inspect(host: &str, workspaces: &[PathBuf]) -> Result<Value, String> {
     let mut warnings = Vec::new();
     let mut binary_hashes = BTreeMap::new();
     for (directory, scope) in directories {
-        for name in if host == "codex" {
-            vec!["hooks.json", "config.toml"]
-        } else {
-            vec!["settings.json"]
+        for name in match host {
+            "codex" => vec!["hooks.json", "config.toml"],
+            "antigravity" => vec!["hooks.json"],
+            _ => vec!["settings.json"],
         } {
             let file = directory.join(name);
             if !seen_files.insert(file.clone()) {
@@ -74,6 +85,52 @@ pub fn inspect(host: &str, workspaces: &[PathBuf]) -> Result<Value, String> {
                 && (config.get("hooks").is_some() || config.get("permissions").is_some())
             {
                 warnings.push(format!("Project-controlled hook or permission configuration in {}; user hooks do not establish managed-policy enforcement", file.display()));
+            }
+            if host == "antigravity" {
+                for (_hook_name, spec) in config.as_object().into_iter().flatten() {
+                    let Some(spec_obj) = spec.as_object() else {
+                        continue;
+                    };
+                    for (event, entries) in spec_obj {
+                        let Some(entries) = entries.as_array() else {
+                            continue;
+                        };
+                        for entry in entries {
+                            let matcher =
+                                entry.get("matcher").and_then(Value::as_str).unwrap_or("");
+                            let handler_list: Vec<&Value> =
+                                if let Some(inner) = entry.get("hooks").and_then(Value::as_array) {
+                                    inner.iter().collect()
+                                } else if entry.get("command").is_some() {
+                                    vec![entry]
+                                } else {
+                                    Vec::new()
+                                };
+                            for handler in handler_list {
+                                let Some(command) = handler.get("command").and_then(Value::as_str)
+                                else {
+                                    continue;
+                                };
+                                if let Some((executable, args)) = distill_handler(command, host) {
+                                    if scope == "project" {
+                                        warnings.push(format!(
+                                            "Project-controlled Distill handler in {}",
+                                            file.display()
+                                        ));
+                                    }
+                                    if !Path::new(&executable).is_absolute() {
+                                        warnings.push(format!(
+                                            "Distill handler uses PATH lookup in {}",
+                                            file.display()
+                                        ));
+                                    }
+                                    handlers.push(json!({"scope": scope, "path": file, "event": event, "matcher": matcher, "command": command, "executable": executable, "args": args}));
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
             }
             for (event, groups) in config
                 .get("hooks")
@@ -108,12 +165,7 @@ pub fn inspect(host: &str, workspaces: &[PathBuf]) -> Result<Value, String> {
                                     file.display()
                                 ));
                             }
-                            if !command.contains("--sha256 ") {
-                                warnings.push(format!(
-                                    "Distill handler has no executable hash pin in {}",
-                                    file.display()
-                                ));
-                            } else {
+                            if command.contains("--sha256 ") {
                                 let words = lex(command).unwrap_or_default();
                                 let expected =
                                     words
@@ -137,6 +189,11 @@ pub fn inspect(host: &str, workspaces: &[PathBuf]) -> Result<Value, String> {
                                 if expected.is_none() || actual.as_deref() != expected {
                                     warnings.push(format!("Distill executable hash pin is invalid or stale in {}; rerun setup after reviewing the installed binary", file.display()));
                                 }
+                            } else {
+                                warnings.push(format!(
+                                    "Distill handler has no executable hash pin in {}",
+                                    file.display()
+                                ));
                             }
                             handlers.push(json!({"scope": scope, "path": file, "event": event, "matcher": matcher, "command": command, "executable": executable, "args": args}));
                         }
@@ -189,11 +246,33 @@ pub(crate) fn distill_handler(command: &str, host: &str) -> Option<(String, Vec<
                 .is_some_and(|name| name == "hook-launcher.js")
         })
         && words.get(16).is_some_and(|word| word == "--binary");
+    let env_direct_prefix = [
+        "/usr/bin/env",
+        "-u",
+        "LD_PRELOAD",
+        "-u",
+        "LD_LIBRARY_PATH",
+        "-u",
+        "DYLD_INSERT_LIBRARIES",
+        "-u",
+        "DYLD_LIBRARY_PATH",
+        "-u",
+        "DISTILL_ANALYSIS_WORKER",
+        "-u",
+        "DISTILL_WATCHDOG_MS",
+    ];
+    let env_direct = words
+        .iter()
+        .take(env_direct_prefix.len())
+        .map(String::as_str)
+        .eq(env_direct_prefix);
     let words = if node_launcher || words.first().is_some_and(|word| word.ends_with("python3")) {
         let index = words.iter().position(|word| word == "--binary")?;
         let binary = words.get(index + 1)?.clone();
         let hook = words.iter().position(|word| word == "hook")?;
         [vec![binary], words[hook..].to_vec()].concat()
+    } else if env_direct {
+        words[env_direct_prefix.len()..].to_vec()
     } else {
         words
     };

@@ -99,8 +99,7 @@ impl Analyzer<'_> {
         let sub = operands
             .first()
             .filter(|a| !a.dynamic)
-            .map(|a| a.text.as_str())
-            .unwrap_or("");
+            .map_or("", |a| a.text.as_str());
         let removing = matches!(
             sub,
             "uninstall"
@@ -338,14 +337,16 @@ impl Analyzer<'_> {
                                 let directories: Vec<_> = system
                                     .get("backend-path")
                                     .and_then(toml::Value::as_array)
-                                    .map(|values| {
-                                        values
-                                            .iter()
-                                            .filter_map(toml::Value::as_str)
-                                            .take(8)
-                                            .collect()
-                                    })
-                                    .unwrap_or_else(|| vec!["."]);
+                                    .map_or_else(
+                                        || vec!["."],
+                                        |values| {
+                                            values
+                                                .iter()
+                                                .filter_map(toml::Value::as_str)
+                                                .take(8)
+                                                .collect()
+                                        },
+                                    );
                                 for directory in directories {
                                     for suffix in [
                                         format!("{}.py", module.replace('.', "/")),

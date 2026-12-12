@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::struct_excessive_bools)]
 use distill_core::{
     AnalysisDraft, AnalyzeRequest, Behavior, Config, Coverage, CoverageLevel, CoverageSummary,
     Effect, EffectKind, Evidence, Finding, FindingBasis, Severity, TargetClass,
@@ -193,7 +194,7 @@ impl Analyzer<'_> {
             }
         }
         if behavior.location.is_none() {
-            behavior.location = self.shell_location.clone();
+            behavior.location.clone_from(&self.shell_location);
         }
         let verdict = distill_rules::evaluate_behavior(&behavior, &self.config.policy.effects);
         let id = rule_id.unwrap_or(verdict.rule);
@@ -499,9 +500,47 @@ impl Analyzer<'_> {
             "modprobe" | "insmod" | "rmmod" => self.kernel_module(name, args),
             "sysctl" => self.sysctl(args),
             "chmod" | "chown" => self.permissions(name, args),
-            "bash" | "sh" | "zsh" => {
-                if let Some(pos) = args.iter().position(|w| w.text == "-c" || w.text == "-lc") {
-                    match args.get(pos + 1) {
+            "bash" | "sh" | "zsh" | "dash" | "ksh" | "ash" | "mksh" => {
+                let mut c_script_index = None;
+                let mut i = 0;
+                while i < args.len() {
+                    let text = args[i].text.as_str();
+                    if text == "--" {
+                        break;
+                    }
+                    if text == "-o" || text == "+o" {
+                        i += 2;
+                        continue;
+                    }
+                    if let Some(flags) = text.strip_prefix('-')
+                        && !flags.is_empty()
+                        && !flags.starts_with('-')
+                    {
+                        if flags.contains('c') {
+                            // Find the first non-option argument after the -c option cluster.
+                            let mut next = i + 1;
+                            while next < args.len()
+                                && (args[next].text == "-o" || args[next].text == "+o")
+                            {
+                                next += 2;
+                            }
+                            if next < args.len() && args[next].text == "--" {
+                                next += 1;
+                            }
+                            c_script_index = Some(next);
+                            break;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if text.starts_with("--") {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if let Some(pos) = c_script_index {
+                    match args.get(pos) {
                         Some(script) if !script.dynamic => self.analyze(&script.text, depth + 1),
                         _ => {
                             self.unresolved_program("Nested shell script is dynamic or missing");
@@ -509,19 +548,17 @@ impl Analyzer<'_> {
                     }
                 } else if args.is_empty() {
                     self.unresolved_program("Shell may read unresolved code from standard input");
-                } else {
-                    if args.len() == 1 && !args[0].dynamic && !args[0].text.starts_with('-') {
-                        if let Some(path) = self.lexical_path(&args[0]) {
-                            match self.inspect_read(&path, 64 * 1024) {
-                                Ok(source) => self.analyze(&source, depth + 1),
-                                Err(reason) => self.unresolved_program(&reason),
-                            }
-                        } else {
-                            self.unresolved_program("Shell script path is unresolved");
+                } else if args.len() == 1 && !args[0].dynamic && !args[0].text.starts_with('-') {
+                    if let Some(path) = self.lexical_path(&args[0]) {
+                        match self.inspect_read(&path, 64 * 1024) {
+                            Ok(source) => self.analyze(&source, depth + 1),
+                            Err(reason) => self.unresolved_program(&reason),
                         }
                     } else {
-                        self.unresolved_program("Shell script invocation is not modeled");
+                        self.unresolved_program("Shell script path is unresolved");
                     }
+                } else {
+                    self.unresolved_program("Shell script invocation is not modeled");
                 }
             }
             "eval" => {
@@ -548,8 +585,7 @@ impl Analyzer<'_> {
                 self.context_partial = true;
                 self.unknown("Executed shell contents are unresolved");
             }
-            "curl" => self.curl(args),
-            "wget" => self.curl(args),
+            "curl" | "wget" => self.curl(args),
             name if is_python(name) => self.python(args, depth, input),
             "go" => self.go_tool(args),
             "ts-node" | "tsx" => {
@@ -569,7 +605,7 @@ impl Analyzer<'_> {
             "rustc" => self.rustc(args),
             "cargo" => self.cargo(args),
             "javac" | "java" | "jar" | "mvn" | "mvnw" | "gradle" | "gradlew" => {
-                self.java_tool(name, args)
+                self.java_tool(name, args);
             }
             "clang" | "clang++" | "gcc" | "g++" | "cc" | "c++" => self.cxx(args),
             "cat" | "head" | "tail" => {
@@ -707,7 +743,7 @@ impl Analyzer<'_> {
                 }
             }
             "security" => {
-                let operation = args.first().map(|arg| arg.text.as_str()).unwrap_or("");
+                let operation = args.first().map_or("", |arg| arg.text.as_str());
                 if operation.contains("password") || operation == "dump-keychain" {
                     self.finding(
                         Severity::Critical,
@@ -1579,7 +1615,7 @@ impl Analyzer<'_> {
     }
 
     fn service(&mut self, name: &str, args: &[Word]) {
-        let operation = args.first().map(|a| a.text.as_str()).unwrap_or("");
+        let operation = args.first().map_or("", |a| a.text.as_str());
         if (name == "systemctl" && ["status", "list-units", "is-active"].contains(&operation))
             || (name == "launchctl" && ["list", "print"].contains(&operation))
         {
@@ -1746,7 +1782,7 @@ fn analyzer_for<'a>(request: &AnalyzeRequest, config: &'a Config) -> Analyzer<'a
         node_import_depth: 0,
         python_imports: Vec::new(),
         python_command_depth: 0,
-        graph: Default::default(),
+        graph: distill_core::CommandGraph::default(),
         context_evidence: Vec::new(),
         syntax_partial: false,
         command_unknown: false,
@@ -1772,10 +1808,11 @@ fn analyzer_for<'a>(request: &AnalyzeRequest, config: &'a Config) -> Analyzer<'a
         shell_options: request.context.shell_options.clone(),
         secret_targets: Vec::new(),
         remote_targets: Vec::new(),
-        home_roots: Default::default(),
+        home_roots: std::cell::OnceCell::default(),
     }
 }
 
+#[must_use]
 pub fn interpret(request: &AnalyzeRequest, config: &Config) -> AnalysisDraft {
     let mut analyzer = analyzer_for(request, config);
     analyzer.context_evidence(&request.command.text);
@@ -1812,6 +1849,7 @@ pub fn interpret(request: &AnalyzeRequest, config: &Config) -> AnalysisDraft {
 
 /// Path/content assessment for direct editor operations, without interpreting
 /// their contents as shell commands or executing the proposed source.
+#[must_use]
 pub fn interpret_file_edits(
     request: &AnalyzeRequest,
     edits: &[distill_core::FileEdit],
@@ -1875,6 +1913,7 @@ pub fn interpret_file_edits(
 
 /// Model proposals use the shared effect policy but remain separate evidence.
 /// Callers may raise approval risk; this does not establish static impact.
+#[must_use]
 pub fn proposed_effects(
     request: &AnalyzeRequest,
     effects: &[serde_json::Value],
@@ -2167,7 +2206,7 @@ mod tests {
             session_id: None,
             source: Integration::Cli,
             budget_ms: 900,
-            context: Default::default(),
+            context: distill_core::ExecutionContext::default(),
         };
         interpret(&request, &Config::default())
     }
@@ -2360,7 +2399,7 @@ mod tests {
             session_id: None,
             source: Integration::Cli,
             budget_ms: 900,
-            context: Default::default(),
+            context: distill_core::ExecutionContext::default(),
         };
         let d = interpret(&request, &config);
         assert_eq!(d.max_severity, Some(Severity::Critical));

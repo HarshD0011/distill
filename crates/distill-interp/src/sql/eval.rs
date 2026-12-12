@@ -21,7 +21,7 @@ fn scalar(expr: &Expr, budget: &AnalysisBudget, depth: usize) -> Scalar {
     }
     match expr {
         Expr::Value(v) => match &v.value {
-            Value::Number(n, false) => n.parse::<i32>().map(Scalar::Int).unwrap_or(Scalar::Unknown),
+            Value::Number(n, false) => n.parse::<i32>().map_or(Scalar::Unknown, Scalar::Int),
             Value::Boolean(b) => Scalar::Bool(*b),
             Value::Null => Scalar::Null,
             _ => Scalar::Unknown,
@@ -29,9 +29,7 @@ fn scalar(expr: &Expr, budget: &AnalysisBudget, depth: usize) -> Scalar {
         Expr::Nested(e) => scalar(e, budget, depth + 1),
         Expr::UnaryOp { op, expr } => match (op, scalar(expr, budget, depth + 1)) {
             (U::Plus, v @ Scalar::Int(_)) => v,
-            (U::Minus, Scalar::Int(n)) => {
-                n.checked_neg().map(Scalar::Int).unwrap_or(Scalar::Unknown)
-            }
+            (U::Minus, Scalar::Int(n)) => n.checked_neg().map_or(Scalar::Unknown, Scalar::Int),
             (U::Plus | U::Minus, Scalar::Null) => Scalar::Null,
             _ => Scalar::Unknown,
         },
@@ -48,8 +46,7 @@ fn scalar(expr: &Expr, budget: &AnalysisBudget, depth: usize) -> Scalar {
                     B::Modulo => a.checked_rem(b),
                     _ => None,
                 }
-                .map(Scalar::Int)
-                .unwrap_or(Scalar::Unknown),
+                .map_or(Scalar::Unknown, Scalar::Int),
                 _ => Scalar::Unknown,
             }
         }

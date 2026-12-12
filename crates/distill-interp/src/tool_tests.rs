@@ -17,7 +17,7 @@ fn score(command: &str, cwd: &std::path::Path, config: &Config) -> Report {
         session_id: None,
         source: Integration::Cli,
         budget_ms: 1000,
-        context: Default::default(),
+        context: distill_core::ExecutionContext::default(),
     };
     distill_rules::score(&request, crate::interpret(&request, config), config, 0)
 }

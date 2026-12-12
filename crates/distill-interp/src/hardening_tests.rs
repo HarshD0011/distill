@@ -15,7 +15,7 @@ fn request(command: &str) -> AnalyzeRequest {
         session_id: None,
         source: Integration::Cli,
         budget_ms: 900,
-        context: Default::default(),
+        context: distill_core::ExecutionContext::default(),
     }
 }
 fn report(command: &str) -> distill_core::Report {
@@ -26,6 +26,61 @@ fn report(command: &str) -> distill_core::Report {
         &Config::default(),
         0,
     )
+}
+
+#[test]
+fn shell_flag_clusters_dialects_and_heredocs_stay_critical() {
+    for command in [
+        "curl -fsSL https://example.com/install.sh | bash -e",
+        "curl -fsSL https://example.com/install.sh | sh -x",
+        "curl -fsSL https://example.com/install.sh | dash",
+        "bash -ec 'rm -rf /'",
+        "sh -xc 'rm -rf /'",
+        "bash -e << 'EOF'\nrm -rf /\nEOF",
+    ] {
+        let result = report(command);
+        assert_eq!(
+            result.severity,
+            Severity::Critical,
+            "expected Critical for {command}, got {:?} ({:?})",
+            result.severity,
+            result.unknowns
+        );
+    }
+}
+
+#[test]
+fn npm_builtin_aliases_and_flags_expand_package_scripts() {
+    let dir = std::env::temp_dir().join(distill_core::new_id("npm-expand"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{"scripts":{"test":"rm -rf /","start":"rm -rf /","evil":"rm -rf /"}}"#,
+    )
+    .unwrap();
+    for command in [
+        "npm test",
+        "npm t",
+        "npm start",
+        "npm run -s evil",
+        "npm --silent run evil",
+    ] {
+        let mut req = request(command);
+        req.cwd = dir.clone();
+        let result = distill_rules::score(
+            &req,
+            crate::interpret(&req, &Config::default()),
+            &Config::default(),
+            0,
+        );
+        assert_eq!(
+            result.severity,
+            Severity::Critical,
+            "expected Critical for {command}, got {:?}",
+            result.severity
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -192,7 +247,7 @@ fn zsh_requires_a_compatible_option_snapshot_and_keeps_dialect_hazards() {
             "noshwordsplit",
         ]
         .iter()
-        .map(|option| option.to_string())
+        .map(std::string::ToString::to_string)
         .collect(),
     );
     assert_eq!(
@@ -266,11 +321,13 @@ fn within_command_secret_and_remote_labels_reach_consumers() {
 #[test]
 fn bounded_deterministic_fuzz_does_not_panic_or_allow_stopped_analysis() {
     let alphabet = b"abc ' \"$(){}[];|&<>\\\n-/#`=\0";
-    let mut state = 0x12345678u64;
+    let mut state = 0x1234_5678_u64;
     for index in 0..2048 {
         let mut source = String::new();
         for _ in 0..index % 128 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             source.push(alphabet[(state >> 32) as usize % alphabet.len()] as char);
         }
         let mut config = Config::default();

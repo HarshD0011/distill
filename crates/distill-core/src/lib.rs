@@ -30,6 +30,7 @@ pub enum Severity {
 }
 
 impl Severity {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Safe => "safe",
@@ -40,6 +41,7 @@ impl Severity {
         }
     }
 
+    #[must_use]
     pub fn bump(self, steps: i8) -> Self {
         let order = [
             Self::Safe,
@@ -48,8 +50,10 @@ impl Severity {
             Self::High,
             Self::Critical,
         ];
-        let index = order.iter().position(|item| *item == self).unwrap_or(0) as i8;
-        order[(index + steps).clamp(0, 4) as usize]
+        let index =
+            i8::try_from(order.iter().position(|item| *item == self).unwrap_or(0)).unwrap_or(0);
+        let target = usize::try_from((index + steps).clamp(0, 4)).unwrap_or(0);
+        order[target]
     }
 }
 
@@ -63,6 +67,7 @@ pub enum Decision {
 }
 
 impl Decision {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
@@ -127,6 +132,7 @@ pub enum ShellDialect {
 }
 
 impl ShellDialect {
+    #[must_use]
     pub fn from_shell(shell: &str) -> Self {
         match Path::new(shell).file_name().and_then(|name| name.to_str()) {
             Some("bash") => Self::Bash,
@@ -157,6 +163,7 @@ pub struct AnalysisBudget {
 }
 
 impl AnalysisBudget {
+    #[must_use]
     pub fn new(milliseconds: u64) -> Self {
         Self {
             started: std::time::Instant::now(),
@@ -170,6 +177,7 @@ impl AnalysisBudget {
         self.started.elapsed() >= self.duration || self.nodes.get() > self.node_limit
     }
 
+    #[must_use]
     pub fn with_node_limit(mut self, limit: usize) -> Self {
         self.node_limit = limit;
         self
@@ -194,6 +202,9 @@ impl AnalysisBudget {
 }
 
 /// Bounded regular-file reads. Nonblocking open prevents a raced FIFO from hanging a hook.
+///
+/// # Errors
+/// Returns an error if the analysis budget is exhausted, the file is unsafe, or reading fails.
 pub fn read_analysis_file(
     path: &Path,
     budget: &AnalysisBudget,
@@ -245,6 +256,19 @@ pub enum Integration {
     Cli,
     Codex,
     Claude,
+    Antigravity,
+}
+
+impl Integration {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +362,7 @@ pub struct Behavior {
 }
 
 impl Behavior {
+    #[must_use]
     pub fn database(
         action: DatabaseAction,
         scope: DatabaseScope,
@@ -463,6 +488,7 @@ impl Report {
         self.impact_severity.map_or("unknown", Severity::as_str)
     }
 
+    #[must_use]
     pub fn analysis_label(&self) -> &'static str {
         match self.coverage.summary {
             CoverageSummary::StaticAccounted => "modeled",
@@ -605,6 +631,7 @@ pub enum JudgeApiMode {
     Decisions,
 }
 impl JudgeApiMode {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
     fn is_provider_default(&self) -> bool {
         *self == Self::ProviderDefault
     }
@@ -637,6 +664,7 @@ impl Default for JudgeConfig {
     }
 }
 impl JudgeConfig {
+    #[must_use]
     pub fn for_provider(provider: JudgeProvider) -> Self {
         let (endpoint, model, api_key_env) = match provider {
             JudgeProvider::OpenaiCompatible => (
@@ -889,7 +917,7 @@ pub struct PrivacyConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct EditorTraceConfig {
     pub enabled: bool,
-    /// Backward-compatible disable switch. New configurations use privacy.capture_output.
+    /// Backward-compatible disable switch. New configurations use `privacy.capture_output`.
     pub capture_output: bool,
 }
 
@@ -907,6 +935,7 @@ impl Default for EditorTraceConfig {
 pub struct AgentsConfig {
     pub codex: AgentSettings,
     pub claude: AgentSettings,
+    pub antigravity: AgentSettings,
 }
 
 impl Default for AgentsConfig {
@@ -916,6 +945,9 @@ impl Default for AgentsConfig {
                 mode: AgentMode::Strict,
             },
             claude: AgentSettings {
+                mode: AgentMode::Strict,
+            },
+            antigravity: AgentSettings {
                 mode: AgentMode::Strict,
             },
         }
@@ -979,6 +1011,7 @@ impl Default for SandboxConfig {
 }
 
 impl Config {
+    #[must_use]
     pub fn model_digest(&self) -> String {
         sha256(
             serde_json::json!([
@@ -991,13 +1024,19 @@ impl Config {
             .as_bytes(),
         )
     }
+    #[must_use]
     pub fn recording_enabled(&self) -> bool {
         self.editor_trace.enabled || self.service.history_enabled
     }
+    #[must_use]
     pub fn capture_editor_output(&self) -> bool {
         self.privacy.capture_output.unwrap_or(false) && self.editor_trace.capture_output
     }
 
+    /// Load and validate configuration from an explicit path or the default user config.
+    ///
+    /// # Errors
+    /// Returns an error if reading, parsing, or validation fails.
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
         let config = match path {
             Some(path) => Self::from_toml_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)?,
@@ -1012,11 +1051,20 @@ impl Config {
         Ok(config)
     }
 
+    /// Parse configuration from UTF-8 TOML bytes.
+    ///
+    /// # Errors
+    /// Returns an error if bytes are not UTF-8 or TOML deserialization fails.
     pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self, String> {
         toml::from_str(std::str::from_utf8(bytes).map_err(|_| "config must be UTF-8")?)
             .map_err(|e| format!("invalid config: {e}"))
     }
 
+    /// Validate all configuration invariants and limits.
+    ///
+    /// # Errors
+    /// Returns an error if any configuration field is out of bounds or inconsistent.
+    #[allow(clippy::too_many_lines)]
     pub fn validate(&self) -> Result<(), String> {
         if self
             .service
@@ -1035,7 +1083,7 @@ impl Config {
             .as_ref()
             .is_some_and(|v| !v.is_absolute() || v.as_os_str().len() > 80)
             || self.service.max_events == 0
-            || self.service.max_events > 100000
+            || self.service.max_events > 100_000
             || !(1024 * 1024..=1024 * 1024 * 1024).contains(&self.service.max_bytes)
         {
             return Err("Service directory or retention limits are invalid".into());
@@ -1159,7 +1207,7 @@ impl Config {
             || self.ledger.ttl_seconds == 0
             || self.ledger.ttl_seconds > 86400
             || self.sandbox.timeout_ms == 0
-            || self.sandbox.timeout_ms > 3600000
+            || self.sandbox.timeout_ms > 3_600_000
         {
             return Err("Ledger or execution limits are out of range".into());
         }
@@ -1200,12 +1248,14 @@ impl Config {
         Ok(())
     }
 
+    #[must_use]
     pub fn digest(&self) -> String {
         let encoded = toml::to_string(self).unwrap_or_default();
         sha256(format!("{BEHAVIOR_POLICY_VERSION}\0{encoded}").as_bytes())
     }
 }
 
+#[must_use]
 pub fn default_config_path() -> Option<PathBuf> {
     let xdg = platform::config_directory()?.join("config.toml");
     if xdg.is_file() {
@@ -1234,9 +1284,10 @@ pub fn new_id(prefix: &str) -> String {
     )
 }
 
+#[must_use]
 pub fn redact_command(text: &str) -> String {
-    let text = privacy::redact(text);
     const MAX: usize = 512;
+    let text = privacy::redact(text);
     if text.len() <= MAX {
         text
     } else {

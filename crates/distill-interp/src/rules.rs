@@ -23,6 +23,7 @@ impl Analyzer<'_> {
         }
     }
 
+    #[allow(clippy::unused_self)]
     pub(super) fn flag_known(&self, prefix: &[&str], token: &str) -> bool {
         distill_rules::catalog::recognizes(prefix, token)
     }

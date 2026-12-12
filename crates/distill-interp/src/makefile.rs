@@ -553,9 +553,11 @@ mod tests {
         ] {
             fixture(&[("Makefile", text)], command);
         }
-        let deep = (0..30)
-            .map(|i| format!("target{i}: target{}\n", i + 1))
-            .collect::<String>();
+        let deep = (0..30).fold(String::new(), |mut acc, i| {
+            use std::fmt::Write;
+            let _ = writeln!(acc, "target{i}: target{}", i + 1);
+            acc
+        });
         assert!(
             fixture(&[("Makefile", &deep)], "make target0")
                 .unknowns

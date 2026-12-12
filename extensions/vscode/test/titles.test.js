@@ -33,9 +33,14 @@ test('unavailable or partially written title metadata never replaces the label w
   titles.checkedAt = 0;
   assert.equal((await titles.enrich(sessions))[0].title, '<b>Literal</b> title');
 });
-test('host-provided titles work without a Codex index and Claude IDs remain hidden', async t => {
+test('host-provided titles work without a Codex index and Claude/Antigravity IDs remain hidden', async t => {
   const { titles } = fixture(t);
-  const named = await titles.enrich([{ ...sessions[0], title: 'Host heading' }, { ...sessions[0], source: 'claude', id: 'claude-id' }]);
+  const named = await titles.enrich([
+    { ...sessions[0], title: 'Host heading' },
+    { ...sessions[0], source: 'claude', id: 'claude-id' },
+    { ...sessions[0], source: 'antigravity', id: 'agy-conv-id' },
+  ]);
   assert.equal(named[0].title, 'Host heading');
   assert.match(named[1].title, /^Claude chat/); assert.ok(!named[1].title.includes('claude-id'));
+  assert.match(named[2].title, /^Antigravity chat/); assert.ok(!named[2].title.includes('agy-conv-id'));
 });

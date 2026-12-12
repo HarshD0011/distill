@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -24,6 +25,10 @@ pub struct FileSnapshot {
     pub bytes: u64,
 }
 
+/// Read a file and capture its integrity snapshot within the analysis budget.
+///
+/// # Errors
+/// Returns an error if the file cannot be safely opened, exceeds limits, or is not UTF-8.
 pub fn read_snapshot(
     path: &Path,
     budget: &AnalysisBudget,
@@ -98,6 +103,10 @@ pub fn read_snapshot(
 }
 
 impl FileSnapshot {
+    /// Verify that the file on disk still matches this snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the file changed or cannot be read.
     pub fn verify(&self) -> Result<(), String> {
         let (_, current) = read_snapshot(&self.path, &AnalysisBudget::new(1000), 1024 * 1024)?;
         if &current != self {
@@ -112,6 +121,10 @@ impl FileSnapshot {
 
 pub use platform::private_directory;
 
+/// Read a private user-owned file up to `cap` bytes.
+///
+/// # Errors
+/// Returns an error if the file is not private, exceeds `cap`, or cannot be read.
 pub fn read_private(path: &Path, cap: usize) -> Result<Vec<u8>, String> {
     let file = platform::open_private(path, PrivateFileMode::Read)?;
     read_private_handle(&file, cap)
@@ -134,6 +147,7 @@ pub(crate) fn read_private_handle(file: &fs::File, cap: usize) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+#[must_use]
 pub fn key_path(config: &crate::Config) -> Option<PathBuf> {
     config
         .security
@@ -141,6 +155,10 @@ pub fn key_path(config: &crate::Config) -> Option<PathBuf> {
         .clone()
         .or_else(|| platform::config_directory().map(|path| path.join("label.key")))
 }
+/// Create a private 32-byte signing key if it does not already exist.
+///
+/// # Errors
+/// Returns an error if the key directory or file cannot be created or validated.
 pub fn create_key(path: &Path) -> Result<(), String> {
     private_directory(path.parent().ok_or("Key requires a parent directory")?)?;
     if path.exists() {
@@ -159,15 +177,26 @@ pub fn create_key(path: &Path) -> Result<(), String> {
         .write_all(&bytes)
         .map_err(|e| e.to_string())
 }
+/// Compute a hex-encoded HMAC-SHA256 signature.
+///
+/// # Panics
+/// Never panics because HMAC-SHA256 accepts keys of any length.
+#[must_use]
 pub fn sign(key: &[u8], text: &str) -> String {
+    use std::fmt::Write;
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts arbitrary key lengths");
     mac.update(text.as_bytes());
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let mut hex = String::with_capacity(64);
+    for b in mac.finalize().into_bytes() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
+/// Verify a hex-encoded HMAC-SHA256 signature in constant time.
+///
+/// # Panics
+/// Never panics because HMAC-SHA256 accepts keys of any length.
+#[must_use]
 pub fn authentic(key: &[u8], text: &str, signature: &str) -> bool {
     if signature.len() != 64 || !signature.is_ascii() {
         return false;

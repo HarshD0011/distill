@@ -13,13 +13,21 @@ pub fn record(args: &[String], input: &[u8], stage: &str, output: Option<&[u8]>)
     if args.first().map(String::as_str) != Some("hook") {
         return;
     }
-    let path = args.iter().enumerate().find_map(|(index, arg)| {
-        if arg == "--debug-log" {
-            args.get(index + 1).map(PathBuf::from)
-        } else {
-            arg.strip_prefix("--debug-log=").map(PathBuf::from)
-        }
-    });
+    let path = args
+        .iter()
+        .enumerate()
+        .find_map(|(index, arg)| {
+            if arg == "--debug-log" {
+                args.get(index + 1).map(PathBuf::from)
+            } else {
+                arg.strip_prefix("--debug-log=").map(PathBuf::from)
+            }
+        })
+        .or_else(|| {
+            std::env::var_os("DISTILL_TEST_LOG")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
     let Some(path) = path else { return };
     if let Err(error) = append(&path, &entry(args, input, stage, output)) {
         // Diagnostics must never change the policy response on stdout.
@@ -47,7 +55,13 @@ fn entry(args: &[String], input: &[u8], stage: &str, output: Option<&[u8]>) -> V
     let event = serde_json::from_slice::<Value>(input).ok();
     let empty = Value::Null;
     let event_value = event.as_ref().unwrap_or(&empty);
-    let tool = &event_value["tool_input"];
+    let tool = if event_value["tool_input"].is_object() {
+        &event_value["tool_input"]
+    } else if event_value.pointer("/toolCall/args").is_some() {
+        event_value.pointer("/toolCall/args").unwrap_or(&empty)
+    } else {
+        &empty
+    };
     let output = output.and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
     let output = output.as_ref().unwrap_or(&empty);
     let report = &output["report"];
@@ -63,13 +77,13 @@ fn entry(args: &[String], input: &[u8], stage: &str, output: Option<&[u8]>) -> V
         "valid_json": event.is_some(),
         "input_keys": keys(event_value),
         "tool_input_keys": keys(tool),
-        "hook_event_name": string(&event_value["hook_event_name"]),
-        "session_id": string(&event_value["session_id"]),
+        "hook_event_name": event_value.get("hook_event_name").or_else(|| event_value.get("hookEventName")).and_then(string),
+        "session_id": event_value.get("session_id").or_else(|| event_value.get("conversationId")).and_then(string),
         "turn_id": string(&event_value["turn_id"]),
-        "tool_use_id": string(&event_value["tool_use_id"]),
-        "tool_name": string(&event_value["tool_name"]),
+        "tool_use_id": event_value.get("tool_use_id").or_else(|| event_value.pointer("/toolCall/id")).and_then(string),
+        "tool_name": event_value.get("tool_name").or_else(|| event_value.pointer("/toolCall/name")).and_then(string),
         "session_cwd": string(&event_value["cwd"]),
-        "execution_cwd": tool.get("workdir").or_else(|| tool.get("cwd")).and_then(string),
+        "execution_cwd": tool.get("workdir").or_else(|| tool.get("cwd")).or_else(|| tool.get("Cwd")).and_then(string),
         "shell": string(&tool["shell"]),
         "shell_options": tool["shell_options"].as_array().map(|options| options.iter().take(64).map(string).collect::<Vec<_>>()),
         "analysis": report.is_object().then(|| json!({
@@ -82,7 +96,9 @@ fn entry(args: &[String], input: &[u8], stage: &str, output: Option<&[u8]>) -> V
             "unknown_count": report["unknowns"].as_array().map(Vec::len),
         })),
         "permission_decision": response.pointer("/hookSpecificOutput/permissionDecision")
-            .or_else(|| response.pointer("/hookSpecificOutput/decision/behavior")).and_then(string),
+            .or_else(|| response.pointer("/hookSpecificOutput/decision/behavior"))
+            .or_else(|| response.get("decision"))
+            .and_then(string),
     })
 }
 

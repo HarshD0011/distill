@@ -46,6 +46,7 @@ pub fn backend(config: &Config) -> Result<&'static str, String> {
         ),
     }
 }
+#[allow(clippy::too_many_lines)]
 pub fn run(mut options: Options) -> Result<i32, String> {
     let cwd = canonical(
         &options
@@ -82,14 +83,18 @@ pub fn run(mut options: Options) -> Result<i32, String> {
         .iter()
         .map(|path| canonical(path))
         .collect::<Result<Vec<_>, _>>()?;
+    let protected: Vec<PathBuf> = options
+        .config
+        .policy
+        .protected_paths
+        .iter()
+        .map(|path| canonical_or_ancestor(path))
+        .collect();
     if writable.iter().any(|path| {
         !roots.iter().any(|root| path.starts_with(root))
-            || options
-                .config
-                .policy
-                .protected_paths
+            || protected
                 .iter()
-                .any(|root| path.starts_with(root))
+                .any(|prot| path.starts_with(prot) || prot.starts_with(path))
     }) {
         return Err(
             "Writable grants must remain inside the workspace and outside protected paths".into(),
@@ -217,7 +222,7 @@ pub fn run(mut options: Options) -> Result<i32, String> {
                         rlim_cur: value,
                         rlim_max: value,
                     };
-                    if libc::setrlimit(resource, &limit) != 0 {
+                    if libc::setrlimit(resource, &raw const limit) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                 }
@@ -254,7 +259,7 @@ pub fn run(mut options: Options) -> Result<i32, String> {
         if started.elapsed() >= Duration::from_millis(options.config.sandbox.timeout_ms) {
             #[cfg(unix)]
             unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+                libc::kill(-child.id().cast_signed(), libc::SIGKILL);
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -270,6 +275,7 @@ fn seatbelt(
     scratch: &Path,
     config: &Config,
 ) -> Result<String, String> {
+    use std::fmt::Write;
     let quote = |path: &Path| -> Result<String, String> {
         let value = path.to_str().ok_or("Sandbox paths must be UTF-8")?;
         if value.chars().any(char::is_control) {
@@ -301,40 +307,66 @@ fn seatbelt(
         .chain(roots.iter().cloned())
         .chain([scratch.to_path_buf()])
     {
-        profile.push_str(&format!(
-            "(allow file-read* file-map-executable (subpath {}))\n",
+        let _ = writeln!(
+            profile,
+            "(allow file-read* file-map-executable (subpath {}))",
             quote(&path)?
-        ));
+        );
     }
     for path in writable.iter().cloned().chain([scratch.to_path_buf()]) {
-        profile.push_str(&format!(
-            "(allow file-write* (subpath {}))\n",
-            quote(&path)?
-        ));
+        let _ = writeln!(profile, "(allow file-write* (subpath {}))", quote(&path)?);
     }
     for root in roots {
         for name in [
-            ".git", ".codex", ".claude", ".ssh", ".aws", ".config", ".env", ".envrc", ".vscode",
-            ".github",
+            ".git", ".codex", ".claude", ".agents", ".ssh", ".aws", ".config", ".env", ".envrc",
+            ".vscode", ".github",
         ] {
-            profile.push_str(&format!(
-                "(deny file-write* (subpath {}))\n",
+            let _ = writeln!(
+                profile,
+                "(deny file-write* (subpath {}))",
                 quote(&root.join(name))?
-            ));
+            );
             if [".ssh", ".aws", ".env"].contains(&name) {
-                profile.push_str(&format!(
-                    "(deny file-read* (subpath {}))\n",
+                let _ = writeln!(
+                    profile,
+                    "(deny file-read* (subpath {}))",
                     quote(&root.join(name))?
-                ));
+                );
             }
         }
     }
     for root in &config.policy.protected_paths {
-        profile.push_str(&format!("(deny file-write* (subpath {}))\n", quote(root)?));
+        let resolved = canonical_or_ancestor(root);
+        let _ = writeln!(
+            profile,
+            "(deny file-write* (subpath {}))",
+            quote(&resolved)?
+        );
     }
     profile.push_str(r#"(deny file-read* (regex #"(^|/)([.]env($|[./])|[.]ssh(/|$)|[.]aws(/|$)|[.]gnupg(/|$)|[.]kube(/|$)|[.]npmrc$|[.]netrc$|id_rsa$|id_ed25519$)"))
-(deny file-write* (regex #"(^|/)([.]git(/|$)|[.]codex(/|$)|[.]claude(/|$)|[.]vscode(/|$)|[.]github(/|$)|[.]envrc$|package[.]json$)"))
+(deny file-write* (regex #"(^|/)([.]git(/|$)|[.]codex(/|$)|[.]claude(/|$)|[.]agents(/|$)|[.]vscode(/|$)|[.]github(/|$)|[.]envrc$|package[.]json$)"))
 "#);
     // No network, IPC, Mach lookup, process signalling, or task inspection grants.
     Ok(profile)
+}
+
+fn canonical_or_ancestor(path: &Path) -> PathBuf {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return resolved;
+    }
+    let mut suffix = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(mut resolved) = fs::canonicalize(parent) {
+            for component in suffix.into_iter().rev() {
+                resolved.push(component);
+            }
+            return resolved;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
 }

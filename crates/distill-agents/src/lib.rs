@@ -13,14 +13,22 @@ pub mod trace;
 
 #[derive(Clone, Copy, Default)]
 pub struct HookOptions {
-    /// Add a shell comment through Codex's advisory PreToolUse rewrite API.
+    /// Add a shell comment through Codex's advisory `PreToolUse` rewrite API.
     pub label_command: bool,
 }
 
+/// Handle a hook invocation and return the host-formatted JSON response.
+///
+/// # Errors
+/// Returns an error if the hook input JSON is malformed or missing required fields.
 pub fn handle(host: Integration, input: &str, config: &Config) -> Result<Value, String> {
     handle_with_options(host, input, config, HookOptions::default())
 }
 
+/// Handle a hook invocation with explicit options.
+///
+/// # Errors
+/// Returns an error if the hook input JSON is malformed or missing required fields.
 pub fn handle_with_options(
     host: Integration,
     input: &str,
@@ -31,6 +39,10 @@ pub fn handle_with_options(
 }
 
 /// Expose the original report to the optional editor bridge without changing host output.
+///
+/// # Errors
+/// Returns an error if the hook input JSON is invalid, unsupported, or missing required fields.
+#[allow(clippy::too_many_lines)]
 pub fn assess_hook(
     host: Integration,
     input: &str,
@@ -40,36 +52,61 @@ pub fn assess_hook(
     let started = Instant::now();
     let event: Value =
         serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
-    let event_name = match (host, event.get("hook_event_name").and_then(Value::as_str)) {
-        (_, Some("PreToolUse")) => "PreToolUse",
-        (Integration::Codex, Some("PermissionRequest")) => "PermissionRequest",
-        _ => return Err("expected PreToolUse, or PermissionRequest for Codex".into()),
+    let event_name = match host {
+        Integration::Antigravity => match event.get("hookEventName").and_then(Value::as_str) {
+            Some("PreToolUse") => "PreToolUse",
+            _ => return Err("expected Antigravity PreToolUse event".into()),
+        },
+        _ => match (host, event.get("hook_event_name").and_then(Value::as_str)) {
+            (_, Some("PreToolUse")) => "PreToolUse",
+            (Integration::Codex, Some("PermissionRequest")) => "PermissionRequest",
+            _ => return Err("expected PreToolUse, or PermissionRequest for Codex".into()),
+        },
     };
-    if matches!(
-        event.get("tool_name").and_then(Value::as_str),
-        Some("Write" | "Edit" | "MultiEdit")
-    ) {
+    if host != Integration::Antigravity
+        && matches!(
+            event.get("tool_name").and_then(Value::as_str),
+            Some("Write" | "Edit" | "MultiEdit")
+        )
+    {
         return assess_file_hook(host, &event, event_name, config, started);
     }
-    if event.get("tool_name").and_then(Value::as_str) != Some("Bash") {
-        return Err("expected a Bash tool call".into());
-    }
-    if options.label_command && !can_label_command(host, &event, config) {
-        return Err(
-            "--label-command requires a Codex advisory PreToolUse event and a shell supporting # comments"
-                .into(),
-        );
-    }
-    let command = event
-        .pointer("/tool_input/command")
-        .and_then(Value::as_str)
-        .ok_or("missing tool_input.command")?;
+    let command = if host == Integration::Antigravity {
+        if event.pointer("/toolCall/name").and_then(Value::as_str) != Some("run_command") {
+            return Err("expected an Antigravity run_command tool call".into());
+        }
+        event
+            .pointer("/toolCall/args/CommandLine")
+            .and_then(Value::as_str)
+            .ok_or("missing toolCall.args.CommandLine")?
+    } else {
+        if event.get("tool_name").and_then(Value::as_str) != Some("Bash") {
+            return Err("expected a Bash tool call".into());
+        }
+        if options.label_command && !can_label_command(host, &event, config) {
+            return Err(
+                "--label-command requires a Codex advisory PreToolUse event and a shell supporting # comments"
+                    .into(),
+            );
+        }
+        event
+            .pointer("/tool_input/command")
+            .and_then(Value::as_str)
+            .ok_or("missing tool_input.command")?
+    };
     let command = authenticated_command(command, config);
     let session_cwd = event.get("cwd").and_then(Value::as_str).map(Path::new);
-    let execution_cwd = event
-        .pointer("/tool_input/workdir")
-        .and_then(Value::as_str)
-        .or_else(|| event.pointer("/tool_input/cwd").and_then(Value::as_str));
+    let execution_cwd = if host == Integration::Antigravity {
+        event
+            .pointer("/toolCall/args/Cwd")
+            .and_then(Value::as_str)
+            .or_else(|| event.pointer("/toolCall/args/cwd").and_then(Value::as_str))
+    } else {
+        event
+            .pointer("/tool_input/workdir")
+            .and_then(Value::as_str)
+            .or_else(|| event.pointer("/tool_input/cwd").and_then(Value::as_str))
+    };
     let cwd = match execution_cwd {
         Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
         Some(path) => session_cwd
@@ -109,27 +146,36 @@ pub fn assess_hook(
                 .collect()
         })
         .transpose()?;
+    let request_id_str = if host == Integration::Antigravity {
+        event.pointer("/toolCall/id").and_then(Value::as_str)
+    } else {
+        event.get("tool_use_id").and_then(Value::as_str)
+    };
+    let session_id_str = if host == Integration::Antigravity {
+        event.get("conversationId").and_then(Value::as_str)
+    } else {
+        event.get("session_id").and_then(Value::as_str)
+    };
+    let workspace_roots_val = if host == Integration::Antigravity {
+        event
+            .get("workspacePaths")
+            .or_else(|| event.get("workspace_roots"))
+    } else {
+        event.get("workspace_roots")
+    };
     let mut request = AnalyzeRequest {
         protocol_version: distill_core::PROTOCOL_VERSION,
-        request_id: event
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| distill_core::new_id("req")),
+        request_id: request_id_str.map_or_else(|| distill_core::new_id("req"), str::to_string),
         command: CommandForm {
             kind: CommandKind::Shell,
             text: command.to_string(),
             dialect: event
                 .pointer("/tool_input/shell")
                 .and_then(Value::as_str)
-                .map(ShellDialect::from_shell)
-                .unwrap_or(ShellDialect::Bash),
+                .map_or(ShellDialect::Bash, ShellDialect::from_shell),
         },
         cwd,
-        session_id: event
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        session_id: session_id_str.map(str::to_string),
         source: host,
         budget_ms: config.analysis.deadline_ms.saturating_sub(50),
         context: distill_core::ExecutionContext {
@@ -137,8 +183,7 @@ pub fn assess_hook(
                 .pointer("/tool_input/shell")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            workspace_roots: event
-                .get("workspace_roots")
+            workspace_roots: workspace_roots_val
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
@@ -162,11 +207,7 @@ pub fn assess_hook(
     {
         request.context.shell_options = distill_core::session::shell_options(
             config,
-            if host == Integration::Codex {
-                "codex"
-            } else {
-                "claude"
-            },
+            host.as_str(),
             session,
             session_cwd.unwrap_or(&request.cwd),
         )?;
@@ -245,15 +286,10 @@ pub fn assess_hook(
     if report.severity == Severity::Critical {
         report.decision = Decision::Deny;
     }
-    if let (Some(session), Some(id)) =
-        (request.session_id.as_deref(), event["tool_use_id"].as_str())
-    {
+    if let (Some(session), Some(id)) = (request.session_id.as_deref(), request_id_str) {
         distill_core::session::assess(
             config,
-            match host {
-                Integration::Codex => "codex",
-                _ => "claude",
-            },
+            host.as_str(),
             session,
             id,
             session_cwd.unwrap_or(&request.cwd),
@@ -268,9 +304,10 @@ pub fn assess_hook(
             &mut output,
             &event,
             command,
-            &advisory::fallback_severity(&report)
-                .map(|v| v.as_str().to_ascii_uppercase())
-                .unwrap_or_else(|| report.severity_label().to_ascii_uppercase()),
+            &advisory::fallback_severity(&report).map_or_else(
+                || report.severity_label().to_ascii_uppercase(),
+                |v| v.as_str().to_ascii_uppercase(),
+            ),
             Some(&details),
             config,
         ) {
@@ -338,8 +375,7 @@ fn assess_file_hook(
         protocol_version: distill_core::PROTOCOL_VERSION,
         request_id: event["tool_use_id"]
             .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| distill_core::new_id("edit")),
+            .map_or_else(|| distill_core::new_id("edit"), str::to_owned),
         command: CommandForm {
             kind: CommandKind::Shell,
             text: format!(
@@ -399,6 +435,7 @@ fn can_label_command(host: Integration, event: &Value, config: &Config) -> bool 
 }
 
 /// Strip only a label authenticated with this installation's private key.
+#[must_use]
 pub fn authenticated_command<'a>(command: &'a str, config: &Config) -> &'a str {
     let Some((line, rest)) = command.split_once('\n') else {
         return command;
@@ -443,10 +480,12 @@ fn approval_details(report: &Report) -> String {
         details.push_str(" | Model advice; static impact unresolved");
     }
     if report.coverage.summary != CoverageSummary::StaticAccounted {
-        details.push_str(&format!(
+        use std::fmt::Write;
+        let _ = write!(
+            details,
             " | Approval risk: {}",
             report.severity.as_str().to_ascii_uppercase()
-        ));
+        );
     }
     // Fixed templates only: source text and filenames never enter executable labels.
     details.push_str(match report.decision {
@@ -511,6 +550,7 @@ fn add_command_label(
     Ok(())
 }
 
+#[must_use]
 pub fn translate(host: Integration, config: &Config, report: &Report) -> Value {
     translate_event(host, config, report, "PreToolUse")
 }
@@ -519,6 +559,7 @@ fn mode(host: Integration, config: &Config) -> AgentMode {
     match host {
         Integration::Codex => config.agents.codex.mode,
         Integration::Claude => config.agents.claude.mode,
+        Integration::Antigravity => config.agents.antigravity.mode,
         Integration::Cli => AgentMode::Strict,
     }
 }
@@ -534,8 +575,7 @@ fn severity_message(report: &Report) -> String {
         .unwrap_or("No modeled hazardous effect found");
     let fallback = advisory::fallback_severity(report);
     let severity = fallback
-        .map(|v| v.as_str())
-        .unwrap_or_else(|| report.severity_label())
+        .map_or_else(|| report.severity_label(), distill_core::Severity::as_str)
         .to_ascii_uppercase();
     let mut message = format!(
         "Distill | Severity: {severity} {}\nReason: {}.",
@@ -552,18 +592,16 @@ fn severity_message(report: &Report) -> String {
             message.push_str("\nModel review: unavailable; review required.");
         }
     }
-    if report.coverage.summary != CoverageSummary::StaticAccounted {
-        message.push_str(&format!(
-            "\nAnalysis: incomplete ({})",
-            report.analysis_label()
-        ));
-        message.push('.');
-        message.push_str(&format!(
-            "\nApproval risk: {}.",
-            report.severity.as_str().to_ascii_uppercase()
-        ));
-    } else {
+    if report.coverage.summary == CoverageSummary::StaticAccounted {
         message.push_str("\nAnalysis: modeled within the supported static semantics.");
+    } else {
+        use std::fmt::Write;
+        let _ = write!(
+            message,
+            "\nAnalysis: incomplete ({}).\nApproval risk: {}.",
+            report.analysis_label(),
+            report.severity.as_str().to_ascii_uppercase()
+        );
     }
     message
 }
@@ -594,6 +632,23 @@ fn annotation(host: Integration, event_name: &str, summary: &str) -> Value {
 
 fn translate_event(host: Integration, config: &Config, report: &Report, event_name: &str) -> Value {
     let summary = severity_message(report);
+    if host == Integration::Antigravity {
+        if report.severity == Severity::Critical {
+            let reason = format!(
+                "{summary}\nCritical commands are blocked and require explicit human review, including in advisory mode."
+            );
+            return json!({"decision": "deny", "reason": reason});
+        }
+        if mode(host, config) == AgentMode::Advisory {
+            return json!({"decision": "allow", "reason": summary});
+        }
+        return match report.decision {
+            Decision::Deny => json!({"decision": "deny", "reason": summary}),
+            Decision::ForceAsk => json!({"decision": "force_ask", "reason": summary}),
+            Decision::Ask => json!({"decision": "ask", "reason": summary}),
+            Decision::Allow => json!({"decision": "allow", "reason": summary}),
+        };
+    }
     if report.severity == Severity::Critical {
         let reason = if host == Integration::Codex {
             format!(
@@ -634,12 +689,18 @@ fn translate_event(host: Integration, config: &Config, report: &Report, event_na
                 }
             })
         }
+        (Integration::Antigravity, _) => unreachable!("handled above"),
         (_, Decision::Allow) | (Integration::Cli, _) => json!({}),
     }
 }
 
-pub fn deny(_host: Integration, reason: &str) -> Value {
-    deny_event("PreToolUse", reason)
+#[must_use]
+pub fn deny(host: Integration, reason: &str) -> Value {
+    if host == Integration::Antigravity {
+        json!({"decision": "deny", "reason": reason})
+    } else {
+        deny_event("PreToolUse", reason)
+    }
 }
 
 fn deny_event(event_name: &str, reason: &str) -> Value {
@@ -663,6 +724,7 @@ fn deny_event(event_name: &str, reason: &str) -> Value {
     }
 }
 
+#[must_use]
 pub fn failure(host: Integration, input: &str, config: &Config, error: &str) -> Value {
     failure_with_options(host, input, config, error, HookOptions::default())
 }
@@ -670,7 +732,7 @@ pub fn failure(host: Integration, input: &str, config: &Config, error: &str) -> 
 pub fn failure_with_options(
     host: Integration,
     input: &str,
-    config: &Config,
+    _config: &Config,
     error: &str,
     options: HookOptions,
 ) -> Value {
@@ -686,37 +748,14 @@ pub fn failure_with_options(
         "Distill | Severity: UNKNOWN {}\nAssessment unavailable: {error}",
         severity_mark("UNKNOWN")
     );
-    if mode(host, config) == AgentMode::Advisory {
-        // An unreadable event may not reveal its type. This shape is valid for both events.
-        let mut output = if host == Integration::Codex
-            && event.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse")
-        {
-            json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "additionalContext": message
-                }
-            })
-        } else {
-            json!({"systemMessage": message})
-        };
-        if options.label_command
-            && can_label_command(host, &event, config)
-            && let Some(command) = event.pointer("/tool_input/command").and_then(Value::as_str)
-        {
-            let _ = add_command_label(
-                &mut output,
-                &event,
-                authenticated_command(command, config),
-                "UNKNOWN",
-                None,
-                config,
-            );
-        }
-        output
-    } else {
-        deny_event(event_name, &message)
+    if host == Integration::Antigravity {
+        // Strict protojson: emit only valid camelCase fields and fail closed on error.
+        return json!({"decision": "deny", "reason": message});
     }
+    // Fail closed on PreToolUse / PermissionRequest errors even in Advisory mode,
+    // and never emit permissionDecision: "allow" when assessment could not complete.
+    let _ = options;
+    deny_event(event_name, &message)
 }
 
 #[cfg(test)]
@@ -1108,21 +1147,80 @@ mod tests {
         );
         assert_eq!(output["hookSpecificOutput"]["decision"]["behavior"], "deny");
         config.agents.codex.mode = AgentMode::Advisory;
-        for input in [input.as_str(), "invalid JSON"] {
-            let output = failure(Integration::Codex, input, &config, "missing command");
+        for (raw, expected_event) in [
+            (input.as_str(), "PermissionRequest"),
+            ("invalid JSON", "PreToolUse"),
+        ] {
+            let output = failure(Integration::Codex, raw, &config, "missing command");
             assert!(
                 output["systemMessage"]
                     .as_str()
                     .unwrap()
                     .contains("Severity: UNKNOWN")
             );
-            assert!(output.get("hookSpecificOutput").is_none());
-            assert!(output["hookSpecificOutput"].get("decision").is_none());
-            assert!(
-                output["hookSpecificOutput"]
-                    .get("permissionDecision")
-                    .is_none()
+            assert_eq!(
+                output["hookSpecificOutput"]["hookEventName"],
+                expected_event
             );
+            if expected_event == "PermissionRequest" {
+                assert_eq!(output["hookSpecificOutput"]["decision"]["behavior"], "deny");
+            } else {
+                assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_hooks_emit_strict_camel_case_protojson_only() {
+        let mut config = test_config();
+        config.agents.antigravity.mode = AgentMode::Strict;
+        let allowed_keys: std::collections::BTreeSet<&str> = ["decision", "reason"].into();
+
+        // Safe command -> allow
+        let safe_input = json!({
+            "conversationId": "conv-1",
+            "workspacePaths": ["/tmp"],
+            "hookEventName": "PreToolUse",
+            "cwd": "/tmp",
+            "toolCall": {
+                "id": "toolu_01",
+                "name": "run_command",
+                "args": { "CommandLine": "echo hello" }
+            },
+            "stepIdx": 1
+        })
+        .to_string();
+        let out = handle(Integration::Antigravity, &safe_input, &config).unwrap();
+        assert_eq!(out["decision"], "allow");
+        for key in out.as_object().unwrap().keys() {
+            assert!(allowed_keys.contains(key.as_str()), "unexpected key: {key}");
+        }
+
+        // Critical command -> deny
+        let crit_input = json!({
+            "conversationId": "conv-1",
+            "workspacePaths": ["/tmp"],
+            "hookEventName": "PreToolUse",
+            "cwd": "/tmp",
+            "toolCall": {
+                "id": "toolu_02",
+                "name": "run_command",
+                "args": { "CommandLine": "rm -rf /" }
+            },
+            "stepIdx": 2
+        })
+        .to_string();
+        let out = handle(Integration::Antigravity, &crit_input, &config).unwrap();
+        assert_eq!(out["decision"], "deny");
+        for key in out.as_object().unwrap().keys() {
+            assert!(allowed_keys.contains(key.as_str()), "unexpected key: {key}");
+        }
+
+        // Failure -> fail closed with strict camelCase deny
+        let fail_out = failure(Integration::Antigravity, "not json", &config, "parse error");
+        assert_eq!(fail_out["decision"], "deny");
+        for key in fail_out.as_object().unwrap().keys() {
+            assert!(allowed_keys.contains(key.as_str()), "unexpected key: {key}");
         }
     }
 
@@ -1263,18 +1361,8 @@ mod tests {
         };
         let error = handle_with_options(Integration::Codex, &input, &config, options).unwrap_err();
         let output = failure_with_options(Integration::Codex, &input, &config, &error, options);
-        let rewritten = output["hookSpecificOutput"]["updatedInput"]["command"]
-            .as_str()
-            .unwrap();
-        assert!(rewritten.starts_with("# Distill severity: UNKNOWN"));
-        assert_eq!(
-            authenticated_command(rewritten, &config),
-            "# Distill severity: SAFE\nprintf 'hello'"
-        );
-        assert_eq!(
-            output["hookSpecificOutput"]["updatedInput"]["sandbox_permissions"],
-            "require_escalated"
-        );
+        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(output["hookSpecificOutput"].get("updatedInput").is_none());
         let output = failure_with_options(
             Integration::Codex,
             "invalid JSON",
@@ -1282,7 +1370,7 @@ mod tests {
             "invalid JSON",
             options,
         );
-        assert!(output.get("hookSpecificOutput").is_none());
+        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
     }
 
     #[test]

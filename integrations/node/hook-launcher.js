@@ -6,8 +6,14 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 let input = Buffer.alloc(0);
 function deny(message) {
-  let event = 'PreToolUse';
-  try { event = JSON.parse(input.toString('utf8')).hook_event_name || event; } catch {}
+  let parsed = {};
+  try { parsed = JSON.parse(input.toString('utf8')) || {}; } catch {}
+  const isAntigravity = process.argv.includes('antigravity') || process.argv.includes('agy') || typeof parsed.hookEventName === 'string';
+  if (isAntigravity) {
+    process.stdout.write(JSON.stringify({ decision: 'deny', reason: message }) + '\n');
+    process.exit(2);
+  }
+  const event = parsed.hook_event_name || 'PreToolUse';
   const details = event === 'PermissionRequest'
     ? { hookEventName: event, decision: { behavior: 'deny', message } }
     : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: message };
@@ -33,7 +39,18 @@ try {
   const fd = fs.openSync(binary, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   const digest = crypto.createHash('sha256');
   try {
-    if (!fs.fstatSync(fd).isFile()) deny('Distill: executable is not a regular file');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) deny('Distill: executable is not a regular file');
+    if (typeof process.geteuid === 'function') {
+      const uid = process.geteuid();
+      if ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o022) !== 0) {
+        deny('Distill: executable permissions or ownership are untrusted');
+      }
+      const parentStat = fs.statSync(path.dirname(binary));
+      if ((parentStat.uid !== uid && parentStat.uid !== 0) || (parentStat.mode & 0o022) !== 0) {
+        deny('Distill: executable directory permissions or ownership are untrusted');
+      }
+    }
     for (;;) {
       const count = fs.readSync(fd, buffer, 0, buffer.length, null);
       if (!count) break;

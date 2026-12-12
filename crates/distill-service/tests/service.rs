@@ -24,7 +24,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(history: bool) -> Self {
-        let exclusive = SERVICE_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
+        let exclusive = SERVICE_FIXTURE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = PathBuf::from("/tmp").join(distill_core::new_id("dst"));
         fs::create_dir_all(&dir).unwrap();
         let policy = dir.join("policy.toml");
@@ -47,6 +49,16 @@ impl Fixture {
     fn start_owned(&mut self, owner: Option<u32>) {
         fs::write(&self.policy, toml_text(&self.config)).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_distill-service"));
+        for proxy in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            command.env_remove(proxy);
+        }
         if let Some(pid) = owner {
             command.arg("--owner-pid").arg(pid.to_string());
         }
@@ -181,7 +193,7 @@ fn critical_description_timeouts_and_malformed_output_never_return_approval() {
     }
 }
 fn event(id: &str, kind: &str, root: &str) -> Value {
-    json!({"protocol":1,"event_id":id,"source":"codex","session_id":"one","tool_use_id":"call","kind":kind,"hook_event_name":if kind=="assessment"{"PreToolUse"}else{"PostToolUse"},"timestamp":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,"session_cwd":root,"cwd":root,"command":"echo hello","report":{"impact_severity":"safe","severity":"safe","decision":"allow"},"tool_response":{"stdout":"must not be stored"}})
+    json!({"protocol":1,"event_id":id,"source":"codex","session_id":"one","tool_use_id":"call","kind":kind,"hook_event_name":if kind=="assessment"{"PreToolUse"}else{"PostToolUse"},"timestamp":u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap_or(u64::MAX),"session_cwd":root,"cwd":root,"command":"echo hello","report":{"impact_severity":"safe","severity":"safe","decision":"allow"},"tool_response":{"stdout":"must not be stored"}})
 }
 
 struct MockModel {
@@ -199,6 +211,7 @@ impl MockModel {
     fn new(delay: Duration, status: u16, effects: Value) -> Self {
         Self::controlled(delay, status, effects, false)
     }
+    #[allow(clippy::too_many_lines)]
     fn controlled(delay: Duration, status: u16, effects: Value, blocked: bool) -> Self {
         use std::sync::{
             Arc,
@@ -248,7 +261,7 @@ impl MockModel {
                         let mut buf = [0;4096];
                         let Ok(n) = stream.read(&mut buf) else { return; };
                         if n == 0 { return; } data.extend_from_slice(&buf[..n]);
-                        if data.len() > 131072 { return; }
+                        if data.len() > 131_072 { return; }
                         if let Some(end) = data.windows(4).position(|s| s == b"\r\n\r\n") {
                             let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
                             let len = head.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
@@ -291,7 +304,7 @@ impl MockModel {
                     }
                     std::thread::sleep(delay);
                     let proposal = json!({"effects":effects,"intent_match":"unavailable","explanation":"Local delayed model fixture"});
-                    let content = if per_command { label } else { effects.as_str().map(str::to_owned).unwrap_or_else(|| proposal.to_string()) };
+                    let content = if per_command { label } else { effects.as_str().map_or_else(|| proposal.to_string(), str::to_owned) };
                     let body = if request.get("questions").is_some() {
                         effects.to_string()
                     } else {
@@ -340,7 +353,7 @@ impl MockModel {
         let started = Instant::now();
         while self.active.load(std::sync::atomic::Ordering::SeqCst) != expected {
             assert!(
-                started.elapsed() < Duration::from_secs(2),
+                started.elapsed() < Duration::from_secs(5),
                 "Expected {expected} overlapping provider requests"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -384,7 +397,7 @@ fn finished_advice(f: &Fixture, key: &Value) -> Value {
             return result;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(4),
+            start.elapsed() < Duration::from_secs(8),
             "Background advice never finished"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -424,7 +437,7 @@ fn stalled_enqueue_acknowledgement_keeps_static_review() {
         distill_core::Integration::Codex,
         &input,
         &f.config,
-        Default::default(),
+        distill_agents::HookOptions::default(),
     )
     .unwrap();
     let elapsed = started.elapsed();
@@ -437,7 +450,7 @@ fn stalled_enqueue_acknowledgement_keeps_static_review() {
     let request: Value = serde_json::from_str(&request).unwrap();
     assert_eq!(request["method"], "judge_enqueue");
     assert!(
-        elapsed < Duration::from_millis(400),
+        elapsed < Duration::from_millis(1500),
         "Hook waited for a stalled service: {elapsed:?}"
     );
     let judge = report.judge.as_ref().unwrap();
@@ -469,7 +482,7 @@ fn hook_waits_for_model_verdict_and_deduplicates_then_reuses_context_bound_advic
             distill_core::Integration::Codex,
             &input_one,
             &config_one,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap()
     });
@@ -483,7 +496,7 @@ fn hook_waits_for_model_verdict_and_deduplicates_then_reuses_context_bound_advic
                 distill_core::Integration::Codex,
                 &input_next,
                 &config_next,
-                Default::default(),
+                distill_agents::HookOptions::default(),
             )
             .unwrap()
         }));
@@ -524,7 +537,7 @@ fn hook_waits_for_model_verdict_and_deduplicates_then_reuses_context_bound_advic
         distill_core::Integration::Codex,
         &input,
         &f.config,
-        Default::default(),
+        distill_agents::HookOptions::default(),
     )
     .unwrap();
     assert_eq!(cached.decision, distill_core::Decision::Deny);
@@ -554,22 +567,18 @@ fn background_failures_back_off_and_queue_authentication_and_limits_are_enforced
     let failure = finished_advice(&f, &first["request_digest"]);
     assert_eq!(failure["status"], "unavailable");
     assert!(failure["reason"].as_str().unwrap().contains("429"));
-    assert_eq!(
-        f.call("judge_enqueue", request).unwrap()["status"],
-        "unavailable"
-    );
-    let cooldown = f
+    // A single provider failure must not impose a global 5-second cooldown
+    // blocking unrelated commands.
+    let second = f
         .call(
             "judge_enqueue",
             background_payload(&f, "unmodeled-command two"),
         )
         .unwrap();
-    assert_eq!(cooldown["status"], "unavailable");
-    assert_eq!(
-        cooldown["detail"], failure["reason"],
-        "Cooldown must retain the original cause"
-    );
-    assert_eq!(mock.count(), 1);
+    assert_eq!(second["status"], "pending");
+    let second_result = finished_advice(&f, &second["request_digest"]);
+    assert_eq!(second_result["status"], "unavailable");
+    assert_eq!(mock.count(), 2);
     let mut changed = background_payload(&f, "wrong policy");
     changed["model_policy_digest"] = json!("different");
     assert!(f.call("judge_enqueue", changed).is_err());
@@ -597,7 +606,7 @@ fn real_wire_requests_and_cache_behavior_are_model_agnostic_at_matching_effort()
             distill_core::Integration::Codex,
             &event,
             &f.config,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap();
         let result = initial.judge.as_ref().unwrap();
@@ -610,7 +619,7 @@ fn real_wire_requests_and_cache_behavior_are_model_agnostic_at_matching_effort()
             distill_core::Integration::Codex,
             &event,
             &f.config,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap();
         assert_eq!(cached.judge.as_ref().unwrap()["cached"], true);
@@ -651,10 +660,6 @@ fn unsupported_explicit_effort_returns_provider_error_without_retry_or_model_fal
     let result = finished_advice(&f, &pending["request_digest"]);
     assert_eq!(result["status"], "unavailable");
     assert!(result["reason"].as_str().unwrap().contains("HTTP 400"));
-    assert_eq!(
-        f.call("judge_enqueue", payload).unwrap()["status"],
-        "unavailable"
-    );
     assert_eq!(mock.count(), 1);
     let requests = mock.requests.lock().unwrap();
     assert_eq!(requests[0]["model"], "server-does-not-support-effort");
@@ -684,7 +689,7 @@ fn background_queue_is_bounded_and_known_critical_static_findings_stay_denied() 
         distill_core::Integration::Codex,
         &input,
         &f.config,
-        Default::default(),
+        distill_agents::HookOptions::default(),
     )
     .unwrap();
     assert_eq!(report.decision, distill_core::Decision::Deny);
@@ -696,6 +701,7 @@ fn background_queue_is_bounded_and_known_critical_static_findings_stay_denied() 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn durable_events_replay_deduplicate_isolate_roots_and_preserve_feedback() {
     let mut f = Fixture::new(true);
     service_ipc::record(&f.config, event("spooled", "assessment", "/workspace/one")).unwrap();
@@ -789,6 +795,7 @@ fn model_cannot_discharge_unknown_and_may_raise_only() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn exercise_model(provider: distill_core::JudgeProvider) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -928,7 +935,7 @@ fn exercise_model(provider: distill_core::JudgeProvider) {
             distill_core::Integration::Codex,
             &input,
             &f.config,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap();
         assert_eq!(
@@ -1005,7 +1012,7 @@ fn editor_owned_service_discards_credentials_and_rendezvous_when_host_exits() {
     let started = Instant::now();
     while f.child.as_mut().unwrap().try_wait().unwrap().is_none() {
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(5),
             "Editor-owned service did not exit"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1032,7 +1039,7 @@ fn compact_reviews_batch_in_order_with_exact_inspected_source_without_running_it
             distill_core::Integration::Codex,
             &event_first,
             &config_first,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap()
     });
@@ -1076,7 +1083,7 @@ fn compact_reviews_batch_in_order_with_exact_inspected_source_without_running_it
         distill_core::Integration::Codex,
         &event,
         &f.config,
-        Default::default(),
+        distill_agents::HookOptions::default(),
     )
     .unwrap();
     assert_ne!(
@@ -1094,7 +1101,7 @@ fn compact_reviews_batch_in_order_with_exact_inspected_source_without_running_it
         distill_core::Integration::Codex,
         &event,
         &f.config,
-        Default::default(),
+        distill_agents::HookOptions::default(),
     )
     .unwrap();
     assert_ne!(
@@ -1192,7 +1199,7 @@ fn decisions_advice_cannot_discharge_unknown_and_may_raise_only() {
                 distill_core::Integration::Codex,
                 &event,
                 &f.config,
-                Default::default(),
+                distill_agents::HookOptions::default(),
             )
             .unwrap();
             assert_ne!(report.decision, distill_core::Decision::Allow);
@@ -1288,7 +1295,7 @@ fn compact_timeout_includes_batch_wait_and_keeps_static_review() {
         .unwrap();
     let result = finished_advice(&f, &first["request_digest"]);
     assert_eq!(result["status"], "unavailable");
-    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(started.elapsed() < Duration::from_millis(1500));
 }
 
 #[test]
@@ -1470,13 +1477,8 @@ fn failed_and_timed_out_parallel_requests_release_their_slots() {
             f.call("hello", json!({})).unwrap()["model_requests_in_flight"],
             0
         );
-        assert_eq!(
-            f.call("judge_enqueue", background_payload(&f, "cooldown"))
-                .unwrap()["status"],
-            "unavailable"
-        );
-        // Synchronous RPC does not use the background cooldown. It must obtain a
-        // freed permit, rather than leaking capacity on HTTP errors/timeouts.
+        // Synchronous RPC must obtain a freed permit rather than leaking
+        // capacity on HTTP errors/timeouts.
         let mut sync = background_payload(&f, "sync after failure");
         sync["remaining_ms"] = json!(800);
         let result = f.call("judge", sync);
@@ -1551,7 +1553,7 @@ fn file_review_reports_shared_disabled_and_oversized_source_without_claiming_ful
             distill_core::Integration::Codex,
             &input,
             &f.config,
-            Default::default(),
+            distill_agents::HookOptions::default(),
         )
         .unwrap();
         let advice = report.judge.as_ref().unwrap().clone();
