@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#000000">
-  <meta name="description" content="Local command analysis for Codex, Claude Code, and VS Code, with optional advice from OpenAI, Anthropic Claude, or local models through llama.cpp and vLLM.">
+  <meta name="description" content="Local command analysis for Codex, Claude Code, Antigravity CLI, and VS Code, with optional advice from OpenAI, Anthropic Claude, Google Gemini, or local models through llama.cpp and vLLM.">
   <meta property="og:title" content="Distill — Know what runs. Before it does.">
-  <meta property="og:description" content="Local command analysis with optional OpenAI, Claude, and local model advice. Choose your provider and keep analysis coverage visible.">
+  <meta property="og:description" content="Local command analysis with optional OpenAI, Claude, Gemini, and local model advice. Choose your provider and keep analysis coverage visible.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://harshd0011.github.io/distill/">
   <link rel="canonical" href="https://harshd0011.github.io/distill/">
@@ -18,18 +18,19 @@
         performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') {
       document.documentElement.classList.add('intro-pending');
       setTimeout(() => {
+        if (window.__distillIntroHandled) return;
         window.dispatchEvent(new Event('distill:intro-failsafe'));
         document.documentElement.classList.remove('intro-pending', 'intro-revealing');
-      }, 3000);
+      }, 4200);
     }
   </script>
   <link rel="icon" href="./assets/favicon.svg?v=0d4ecbd2ac18" type="image/svg+xml">
   <link rel="stylesheet" href="./palette.css?v=908593d9bce6">
   <link rel="stylesheet" href="./styles.css?v=7fffc28db2b7">
-  <link rel="stylesheet" href="./story.css?v=0bfcee27d38b">
-  <link rel="stylesheet" href="./journey.css?v=8bc3711915e7">
-  <link rel="stylesheet" href="./logo-intro.css?v=93a8e1ca7368">
-  <script src="./app.js?v=7e50fd527a5e" defer></script>
+  <link rel="stylesheet" href="./story.css?v=20261212a">
+  <link rel="stylesheet" href="./journey.css?v=20261212a">
+  <link rel="stylesheet" href="./logo-intro.css?v=20261212a">
+  <script src="./app.js?v=20261212a" defer></script>
 </head>
 <body id="top">
   <div class="logo-intro" id="logo-intro" role="dialog" aria-modal="true" aria-label="Distill opening animation" hidden>
@@ -63,7 +64,7 @@
             <h1 id="hero-title">Know what runs.<br>Before it <em>does.</em></h1>
             <p class="story-description">Your agent moves fast.<br> Catch risky commands before they run.</p>
             <div class="hero-actions"><a class="button button-primary" href="#install">Start with Distill <span aria-hidden="true">↗</span></a><a class="story-watch" href="#examples">Explore the analyzer <span aria-hidden="true">↓</span></a></div>
-            <div class="story-compatible"><span>BUILT FOR YOUR WORKFLOW</span><div><span>Codex</span><i></i><span>Claude Code</span><i></i><span>VS Code</span></div></div>
+            <div class="story-compatible"><span>BUILT FOR YOUR WORKFLOW</span><div><span>Codex</span><i></i><span>Claude Code</span><i></i><span>Antigravity CLI</span><i></i><span>VS Code</span></div></div>
           </div>
           <div class="story-chapter" aria-hidden="true">
             <p class="eyebrow">THE MOMENT BEFORE EXECUTION</p>
@@ -149,7 +150,7 @@
             <div class="trace-bottom">Output capture defaults off. Editor history is temporary.</div>
           </div>
           <div class="integration-list">
-            <article><span class="integration-icon" aria-hidden="true">&gt;_</span><div><h3>Codex &amp; Claude Code</h3><p>User hooks assess commands before execution. Critical commands require a human decision; exact review behavior depends on the host and platform.</p><a href="https://github.com/HarshD0011/distill#build-and-install">Hook setup <span aria-hidden="true">↗</span></a></div></article>
+            <article><span class="integration-icon" aria-hidden="true">&gt;_</span><div><h3>Codex, Claude Code &amp; Antigravity CLI</h3><p>User hooks assess commands before execution. Critical commands require a human decision; exact review behavior depends on the host and platform.</p><a href="https://github.com/HarshD0011/distill#build-and-install">Hook setup <span aria-hidden="true">↗</span></a></div></article>
             <article><span class="integration-icon" aria-hidden="true">⌘</span><div><h3>VS Code</h3><p>A command trace sidebar with reasons, policy decisions, and available completion status. The platform-specific extension bundles the CLI.</p><a href="https://github.com/HarshD0011/distill/blob/HEAD/extensions/vscode/README.md">Extension guide <span aria-hidden="true">↗</span></a></div></article>
             <article><span class="integration-icon" aria-hidden="true">↳</span><div><h3>Your terminal</h3><p>Analyze a command, inspect supported source artifacts, check integration health, or inspect coverage gaps from saved reports.</p><a href="https://github.com/HarshD0011/distill#analyze-commands">Explore the CLI <span aria-hidden="true">↗</span></a></div></article>
           </div>

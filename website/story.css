@@ -75,7 +75,8 @@
   color:hsl(var(--tone-100));
   border:1px solid hsl(var(--tone-25) / 0.039);
   border-radius:var(--frame-radius);
-  transform:scale(var(--frame-scale));
+  transform:translate3d(0,0,0) scale(var(--frame-scale));
+  will-change:transform,border-radius;
   box-shadow:0 0 0 5px hsl(var(--tone-975) / 0.251),0 30px 100px hsl(var(--tone-975) / 0.439);
 }
 .story-grid {
@@ -119,8 +120,9 @@
   top:49%;
   left:max(6.5%,calc((100% - 1240px)/2));
   width:46%;
-  transform:translateY(calc(-50% + var(--hero-y)));
+  transform:translate3d(0,calc(-50% + var(--hero-y)),0);
   opacity:var(--hero-opacity);
+  will-change:transform,opacity;
 }
 .story-hero .eyebrow {
   color:hsl(var(--tone-400));
@@ -202,7 +204,8 @@
   z-index:2;
   inset:0;
   padding:clamp(145px,24vh,250px) 6.5% 70px;
-  transform:translateY(var(--chapter-y));
+  transform:translate3d(0,var(--chapter-y),0);
+  will-change:transform;
   background:var(--paper);
   color:var(--ink);
   border-radius:30px 30px 0 0;
@@ -247,8 +250,9 @@
   width:min(43%,550px);
   top:49%;
   right:max(6.5%,calc((100% - 1240px)/2));
-  transform:translateY(calc(-50% + var(--journey-y))) perspective(1400px) rotateX(var(--journey-tilt,0deg)) scale(var(--journey-scale));
+  transform:translate3d(0,calc(-50% + var(--journey-y)),0) perspective(1400px) rotateX(var(--journey-tilt,0deg)) scale(var(--journey-scale));
   transform-origin:50% 50%;
+  will-change:transform;
 }
 .journey-orbit {
   position:absolute;
@@ -488,9 +492,10 @@
   color:#f4baaa;
   box-shadow:0 12px 40px #0002;
   opacity:0;
-  transform:translateY(-12px);
+  transform:translate3d(0,-8px,0) scale(.985);
   visibility:hidden;
-  transition:opacity .45s,transform .45s,visibility .45s;
+  will-change:transform,opacity;
+  transition:opacity .42s cubic-bezier(.22,1,.36,1),transform .42s cubic-bezier(.22,1,.36,1),visibility .42s;
 }
 .unsafe-icon {
   display:grid;
@@ -524,12 +529,14 @@
   display:flex;
   align-items:center;
   gap:10px;
-  height:calc(22px * var(--resolution-opacity));
-  margin-top:calc(17px * var(--resolution-opacity));
+  min-height:22px;
+  margin-top:14px;
   color:hsl(var(--tone-700));
   font-size:10px;
   opacity:var(--resolution-opacity);
-  overflow:hidden;
+  transform:translate3d(0,calc((1 - var(--resolution-opacity)) * 10px),0);
+  will-change:transform,opacity;
+  pointer-events:none;
 }
 .journey-resolution>span {
   display:grid;
@@ -599,7 +606,7 @@
   color:#ff917c;
 }
 .command-journey[data-phase="danger"] .story-command {
-  animation:command-shake .55s both;
+  animation:command-shake .42s cubic-bezier(.36,.07,.19,.97) both;
 }
 .command-journey[data-phase="danger"] .command-danger,
 .command-journey[data-phase="blocked"] .command-danger {
@@ -608,7 +615,7 @@
 .command-journey[data-phase="blocked"] .unsafe-banner {
   visibility:visible;
   opacity:1;
-  transform:translateY(0);
+  transform:translate3d(0,0,0) scale(1);
 }
 .command-journey[data-phase="blocked"] .distill-check {
   color:hsl(var(--tone-300));
@@ -657,6 +664,7 @@
   border-radius:12px;
   color:hsl(var(--tone-300));
   font:12px var(--sans);
+  animation:scroll-nudge 2.4s cubic-bezier(.45,0,.55,1) infinite;
 }
 .story-progress {
   display:flex;
@@ -703,21 +711,27 @@
   font-size:50px;
 }
 @keyframes agent-arrive {
-  from { opacity:0; transform:translateY(-14px) }
-  to { opacity:1; transform:translateY(0) }
+  from { opacity:0; transform:translate3d(0,-10px,0) }
+  to { opacity:1; transform:translate3d(0,0,0) }
 }
 @keyframes signal-down {
-  from { transform:translateY(-3px); opacity:0 }
+  from { transform:translate3d(0,-3px,0); opacity:0 }
   25% { opacity:1 }
-  to { transform:translateY(28px); opacity:0 }
+  to { transform:translate3d(0,28px,0); opacity:0 }
 }
 @keyframes cursor-blink {
   50% { opacity:0 }
 }
+@keyframes scroll-nudge {
+  0%,100% { transform:translate3d(0,0,0) }
+  50% { transform:translate3d(0,3px,0) }
+}
 @keyframes command-shake {
-  0%,100% { transform:translateX(0) }
-  15%,45%,75% { transform:translateX(-6px) rotate(-.4deg) }
-  30%,60%,90% { transform:translateX(6px) rotate(.4deg) }
+  0%,100% { transform:translate3d(0,0,0) }
+  18% { transform:translate3d(-4px,0,0) rotate(-.2deg) }
+  36% { transform:translate3d(3.5px,0,0) rotate(.18deg) }
+  54% { transform:translate3d(-2px,0,0) rotate(-.1deg) }
+  74% { transform:translate3d(1px,0,0) rotate(.05deg) }
 }
 @media(min-width:1700px) {
   .story-hero { width:620px }
@@ -845,7 +859,7 @@
   .story-hero { opacity:1!important; transform:translateY(-50%)!important }
   .command-journey { transform:translateY(-50%)!important }
   .journey-resolution { opacity:0!important }
-  .agent-presence,.story-command,.agent-connector>span { animation:none!important }
+  .agent-presence,.story-command,.agent-connector>span,.story-scroll>span { animation:none!important }
   .replay-story { display:none }
 }
 @media(prefers-reduced-motion:reduce) and (max-width:820px) {
