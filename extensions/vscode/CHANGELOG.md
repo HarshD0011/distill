@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.18
+
+- Automatically install and expose the bundled `distill` CLI on VS Code integrated terminal `PATH` and `~/.local/bin/distill` (without overwriting existing user-managed binaries).
+- Add automatic tool discovery for Codex, Claude Code, and Antigravity CLI (`agy`) in **LLM settings**, prompting once for user approval to configure hooks and sync shared LLM routing across all connected tools.
+- Add Antigravity CLI hook setup and session trace support alongside Codex and Claude Code, with advisory first-run policy defaults.
+- Update Marketplace metadata, repository links, and release packaging checks (including Antigravity smoke verification).
+
 ## 0.5.17
 
 - Preserve multi-window live sessions while clearing history on window reload, pass `DISTILL_SERVICE_OWNER_PID` to prevent orphaned services on crash, and only stop the shared service when the last window closes.

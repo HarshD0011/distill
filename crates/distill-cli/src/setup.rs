@@ -535,7 +535,7 @@ fn configure_antigravity(
             let plugin_manifest = directory.join("plugin.json");
             let manifest = json!({
                 "name": "distill",
-                "repository": "https://github.com/harshdhiman/distill"
+                "repository": "https://github.com/HarshD0011/distill"
             });
             atomic_private(
                 &plugin_manifest,

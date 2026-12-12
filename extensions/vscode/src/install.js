@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
@@ -111,6 +112,35 @@ async function ensureBinary({ extensionPath, storagePath, configured = '', platf
   }
 }
 
+function linkUserCli({ binary, storagePath, home = os.homedir() }) {
+  if (!path.isAbsolute(binary || '') || !path.isAbsolute(storagePath || '') || !path.isAbsolute(home || '')) return null;
+  const managedRoot = path.join(storagePath, 'cli');
+  try {
+    const resolvedBinary = fs.realpathSync(binary);
+    const resolvedRoot = fs.realpathSync(managedRoot);
+    if (!resolvedBinary.startsWith(resolvedRoot + path.sep)) return null;
+    const binDir = path.join(home, '.local', 'bin');
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const dirStat = fs.lstatSync(binDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || dirStat.uid !== process.getuid() || (dirStat.mode & 0o022)) return null;
+    const linkPath = path.join(binDir, 'distill');
+    if (fs.existsSync(linkPath) || (() => { try { fs.lstatSync(linkPath); return true; } catch { return false; } })()) {
+      const linkStat = fs.lstatSync(linkPath);
+      if (!linkStat.isSymbolicLink()) return null;
+      const target = path.resolve(binDir, fs.readlinkSync(linkPath));
+      const managedPrefix = path.resolve(managedRoot) + path.sep;
+      const resolvedPrefix = resolvedRoot + path.sep;
+      if (!target.startsWith(managedPrefix) && !target.startsWith(resolvedPrefix)) return null;
+      if (target === resolvedBinary) return linkPath;
+      fs.unlinkSync(linkPath);
+    }
+    fs.symlinkSync(resolvedBinary, linkPath);
+    return linkPath;
+  } catch {
+    return null;
+  }
+}
+
 function trustedBinarySetting(configuration) { return configuration.inspect('binaryPath')?.globalValue || ''; }
 
-module.exports = { trustedBinarySetting, ensureBinary, REQUIRED };
+module.exports = { trustedBinarySetting, ensureBinary, linkUserCli, REQUIRED };

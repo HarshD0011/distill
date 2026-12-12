@@ -1,6 +1,6 @@
-# Distill Chat Command Trace · 0.5.16
+# Distill Chat Command Trace · 0.5.18
 
-A VS Code sidebar for commands observed by Distill's Codex and Claude Code hooks. The chat picker uses Codex chat headings. Each compact row shows just the command and severity. Click a row for a plain-language reason, policy decision, status, and output. **More details** contains the full command, coverage, bounded modeled effects (including database row scope), directory, shell, and time; **Assessment history** contains distinct revisions and provenance. Output starts with five lines (up to 1,800 characters); **Read more** loads retained output. Search covers the selected chat's complete retained history, with 100 commands per page.
+A VS Code sidebar for commands observed by Distill's Codex, Claude Code, and Antigravity CLI (`agy`) hooks. The chat picker uses Codex chat headings and friendly host/date labels for other agents. Each compact row shows just the command and severity. Click a row for a plain-language reason, policy decision, status, and output. **More details** contains the full command, coverage, bounded modeled effects (including database row scope), directory, shell, and time; **Assessment history** contains distinct revisions and provenance. Output starts with five lines (up to 1,800 characters); **Read more** loads retained output. Search covers the selected chat's complete retained history, with 100 commands per page.
 
 Use **Clear logs** beside the command count, the trash action in the view header, or **Distill: Clear Logs** in the Command Palette. It removes temporary command logs for the current window's workspace folders, resets filters and expanded output, and keeps recording new commands. Other workspace histories and analyzer configuration are preserved.
 
@@ -8,16 +8,18 @@ Chat headings come from Codex's local `session_index.jsonl` metadata and update 
 
 ## Install and connect
 
-1. Install Distill in VS Code and open a trusted local folder. For a downloaded `.vsix`, use **Extensions: Install from VSIX…**.
-2. Choose **Connect Distill** in the single setup prompt. It names the services being connected: **Distill for Codex**, and **Distill for Claude Code** when Claude is installed. **Not Now** leaves your user hook files untouched; run **Distill: Connect User Hooks** when ready.
-3. In Codex, open `/hooks` and trust the handlers labeled **Distill for Codex**. Restart or resume Claude Code to load its hooks.
-4. Open the Distill activity bar icon and run a command in your agent chat.
+1. Install Distill from the VS Code Marketplace and open a trusted local folder. For a downloaded `.vsix`, use **Extensions: Install from VSIX…**.
+2. On activation, Distill automatically installs the checksum-verified `distill` CLI and `distill-service`, exposes `distill` to VS Code integrated terminals (and safely links `~/.local/bin/distill` if no custom binary exists), and scans for installed agent tools (**Codex**, **Claude Code**, and **Antigravity CLI**).
+3. Choose **Connect Distill** in the single approval prompt to configure hooks for all detected tools automatically. **Not Now** leaves your user hook files untouched.
+4. Open **LLM settings** (the gear icon or **LLM settings** button in the trace sidebar) at any time to see discovered tools, automatically detect newly installed agents, approve hook connections, and sync your LLM router across all connected agents.
+5. In Codex, open `/hooks` and trust the handlers labeled **Distill for Codex**. Restart or resume Claude Code or Antigravity CLI (`agy`) to load their hooks.
+6. Open the Distill activity bar icon and run a command in your agent chat.
 
 **The CLI and optional local service are bundled and installed automatically. No Rust, Cargo, Python, terminal installation command, or separate download is required.** Model advice is optional and starts disabled; static command checks work without an API key.
 
 Distill is one service connection. Agents require separate lifecycle handlers for checking commands, reviewing permissions, and recording results. Every Distill handler has the same service label, with one handler per event. Codex owns its trust screen and may prefix those labels with a number or require trust for each event; the extension cannot combine or bypass that review. Existing unnamed/duplicate Distill handlers in the user hook file are consolidated on reconnection, preserving strict mode and unrelated services.
 
-Packages support local desktop VS Code 1.95+ on macOS and Linux (glibc), on arm64 and x64. Apple Silicon uses `distill-trace-0.5.16-darwin-arm64.vsix`. Use the package matching your operating system and architecture; Marketplace installations select the matching platform automatically when published.
+Packages support local desktop VS Code 1.95+ on macOS and Linux (glibc), on arm64 and x64. Apple Silicon uses `distill-trace-0.5.18-darwin-arm64.vsix`. Use the package matching your operating system and architecture; Marketplace installations select the matching platform automatically when published.
 
 Extension 0.5.8 bundles CLI 0.5.8 / behavior policy 10. Recognized safe commands retain their conditional SAFE impact when Codex omits execution-shell metadata; analysis remains partial with HIGH approval risk. Unknown commands and unsupported syntax request background advice when routing is enabled; completed fallback ratings are marked as model advice. The installer requires `conditional-shell-impact` and `hook-debug-log` so stale custom CLIs cannot silently retain the old behavior. Python interpreter flags and stdin, pytest/unittest discovery, uv wrappers and environment operations, and Cargo workspace build/test effects remain supported. Dependency, plugin, and shell-context uncertainty remains visible; recognizing a test command does not certify arbitrary test code as safe.
 
@@ -46,7 +48,7 @@ Run `python3 scripts/package_smoke.py path/to/package.vsix` to check fresh CLI/s
 
 ## Publish to the VS Code Marketplace
 
-The **extension packages** GitHub Actions workflow builds and tests `darwin-arm64`, `darwin-x64`, `linux-arm64`, and `linux-x64` packages on native runners. Run it manually or push an `extension-v0.5.12` tag, then download the VSIX artifacts. For a first release, create or verify ownership of the `distill` publisher in [Marketplace publisher management](https://marketplace.visualstudio.com/manage), then upload the matching packages there. The manifest publisher must match the account you control. Building a VSIX does not publish it or verify publisher ownership.
+The **extension packages** GitHub Actions workflow builds and tests `darwin-arm64`, `darwin-x64`, `linux-arm64`, and `linux-x64` packages on native runners. Run it manually or push an `extension-v0.5.18` tag, then download the VSIX artifacts. For a first release, create or verify ownership of the `distill` publisher in [Marketplace publisher management](https://marketplace.visualstudio.com/manage), then upload the matching packages there. The manifest publisher must match the account you control. Building a VSIX does not publish it or verify publisher ownership.
 
 Publish all supported platform packages under the same extension ID and version so users get the correct bundled binaries automatically. Follow [VS Code's publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) for account setup and authenticated publishing; use its Trusted Publishing guidance when adding automated release publishing. The build workflow only produces artifacts.
 

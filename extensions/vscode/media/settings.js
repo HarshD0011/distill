@@ -71,7 +71,73 @@ function updateProvider() {
   get('api-key').disabled = noKey;
   get('apiKeyEnv').children[0].textContent = preset.key ? `Provider default (${preset.key})` : 'Provider default (no key)';
 }
-function busy(value) { get('save').disabled = value; get('forget').disabled = value; }
+let toolButtons = [];
+function busy(value) {
+  get('save').disabled = value;
+  get('forget').disabled = value;
+  const connectAll = document.getElementById('tools-connect-all');
+  const scan = document.getElementById('tools-scan');
+  if (connectAll) connectAll.disabled = value;
+  if (scan) scan.disabled = value;
+  for (const button of toolButtons) button.disabled = value;
+}
+function renderTools(data) {
+  const section = document.getElementById('tools-section');
+  const list = document.getElementById('tools-list');
+  const summary = document.getElementById('tools-summary');
+  const connectAll = document.getElementById('tools-connect-all');
+  const result = document.getElementById('tools-result');
+  if (!section || !list || !summary) return;
+  const tools = Array.isArray(data.tools) ? data.tools : [];
+  if (!tools.length && !data.toolsError) {
+    toolButtons = [];
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  if (data.toolsError) {
+    summary.textContent = data.toolsError;
+  } else {
+    const installed = tools.filter(tool => tool.installed);
+    const connected = tools.filter(tool => tool.connected);
+    const cliText = data.cliInstalled ? 'Distill CLI ready. ' : '';
+    summary.textContent = `${cliText}${connected.length} of ${installed.length || tools.length} detected agent tool${(installed.length || tools.length) === 1 ? '' : 's'} connected.`;
+  }
+  const pendingHosts = tools.filter(tool => tool.installed && !tool.connected).map(tool => tool.host);
+  if (connectAll) {
+    connectAll.hidden = pendingHosts.length === 0;
+    connectAll.dataset.hosts = JSON.stringify(pendingHosts);
+  }
+  toolButtons = [];
+  list.replaceChildren(...tools.map(tool => {
+    const item = document.createElement('li');
+    item.className = 'tool-row';
+    const info = document.createElement('div');
+    info.className = 'tool-info';
+    const title = document.createElement('strong');
+    title.textContent = tool.name || tool.host;
+    const badge = document.createElement('span');
+    badge.className = tool.connected ? 'tool-badge connected' : tool.installed ? 'tool-badge pending' : 'tool-badge missing';
+    badge.textContent = tool.connected ? 'Connected' : tool.installed ? 'Detected · approval needed' : 'Not detected';
+    const detail = document.createElement('div');
+    detail.className = 'hint';
+    detail.textContent = tool.error || (tool.connected ? tool.path : tool.installed ? `Hooks will be configured at ${tool.path}` : 'Install or run once to auto-detect, or click Connect to preconfigure.');
+    info.append(title, badge, detail);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = tool.connected ? 'secondary tool-connect' : 'tool-connect';
+    button.textContent = tool.connected ? 'Reconnect' : 'Connect';
+    button.addEventListener('click', () => {
+      busy(true);
+      if (result) result.textContent = `Requesting permission to connect ${tool.name || tool.host}…`;
+      vscode.postMessage({ type: 'connect-tools', hosts: [tool.host] });
+    });
+    toolButtons.push(button);
+    item.append(info, button);
+    return item;
+  }));
+  if (result && data.toolsMessage !== undefined) result.textContent = data.toolsMessage || '';
+}
 function connectionChanged() { get('api-key').value = ''; get('key-status').textContent = 'Apply to check the saved key for this connection.'; updateProvider(); }
 function captureDraft(apiMode = get('apiMode').value) {
   return { apiMode, model: modelValue(), endpoint: get('endpoint').value, reasoningEffort: get('reasoningEffort').value, reviewFormat: get('reviewFormat').value, maxOutputTokens: get('maxOutputTokens').value };
@@ -111,6 +177,20 @@ get('form').addEventListener('submit', event => {
 });
 get('forget').addEventListener('click', () => { busy(true); get('api-key').value = ''; vscode.postMessage({ type: 'forget', values: values() }); });
 get('advanced').addEventListener('click', () => vscode.postMessage({ type: 'advanced' }));
+document.getElementById('tools-scan')?.addEventListener('click', () => {
+  busy(true);
+  const result = document.getElementById('tools-result');
+  if (result) result.textContent = 'Scanning installed tools…';
+  vscode.postMessage({ type: 'scan-tools' });
+});
+document.getElementById('tools-connect-all')?.addEventListener('click', event => {
+  busy(true);
+  const result = document.getElementById('tools-result');
+  if (result) result.textContent = 'Requesting permission to connect detected tools…';
+  let hosts;
+  try { hosts = JSON.parse(event.currentTarget.dataset.hosts || '[]'); } catch { hosts = undefined; }
+  vscode.postMessage({ type: 'connect-tools', hosts });
+});
 window.addEventListener('message', ({ data }) => {
   if (data.type === 'settings-state') {
     presets = data.presets;
@@ -131,6 +211,7 @@ window.addEventListener('message', ({ data }) => {
     get('api-key').value = '';
     get('key-status').textContent = data.hasKey ? 'A key is saved securely for this connection. Leave the field empty to keep it.' : 'No saved key for this connection. You can paste one above or use the selected environment variable.';
     get('result').textContent = data.message || '';
+    renderTools(data);
     updateProvider(); busy(false);
   } else if (data.type === 'settings-error') { get('api-key').value = ''; get('result').textContent = data.message; busy(false); }
 });

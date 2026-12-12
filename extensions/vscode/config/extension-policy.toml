@@ -6,6 +6,9 @@ mode = "advisory"
 [agents.claude]
 mode = "advisory"
 
+[agents.antigravity]
+mode = "advisory"
+
 [ledger]
 enabled = false
 

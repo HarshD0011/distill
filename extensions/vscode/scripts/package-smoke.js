@@ -23,12 +23,21 @@ async function main() {
     assert.ok(fs.existsSync(path.join(path.dirname(installed.binary), 'distill-service')));
     assert.equal((await ensureBinary(options)).binary, installed.binary);
     let approvals = 0;
-    const setup = { binary: installed.binary, extensionPath, home, env, roots: [workspace], hosts: ['codex', 'claude'], run,
-      approve: async services => { approvals++; assert.deepEqual(services.map(service => service.name), ['Distill for Codex', 'Distill for Claude Code']); return true; } };
+    const setup = { binary: installed.binary, extensionPath, home, env, roots: [workspace], hosts: ['codex', 'claude', 'antigravity'], run,
+      approve: async services => { approvals++; assert.deepEqual(services.map(service => service.name), ['Distill for Codex', 'Distill for Claude Code', 'Distill for Antigravity CLI']); return true; } };
     const connected = await configureUserHooks(setup);
     assert.equal(approvals, 1);
     for (const service of connected) {
-      const hooks = JSON.parse(fs.readFileSync(service.path)).hooks;
+      const parsed = JSON.parse(fs.readFileSync(service.path));
+      if (service.host === 'antigravity') {
+        const handler = parsed.distill.PreToolUse[0].hooks[0].command;
+        const response = spawnSync('/bin/sh', ['-c', handler + ' --no-prompt'], { env, input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: workspace, toolCall: { name: 'run_command', args: { CommandLine: 'echo package-smoke', Cwd: workspace } } }), encoding: 'utf8', timeout: 10000 });
+        assert.equal(response.status, 0, response.stderr);
+        const payload = JSON.parse(response.stdout);
+        assert.equal(payload.decision, 'allow');
+        continue;
+      }
+      const hooks = parsed.hooks;
       for (const groups of Object.values(hooks)) {
         assert.equal(groups.length, 1); assert.equal(groups[0].hooks.length, 1);
         assert.equal(groups[0].hooks[0].statusMessage, service.service_name);
