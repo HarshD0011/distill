@@ -1,27 +1,65 @@
 # Distill
 
-Distill 0.5.5 is a local command analyzer for coding agents. It separates **known impact**, **analysis coverage**, and the **policy decision**. An UNKNOWN verdict means the analyzer cannot establish an impact rating; a known rating with partial coverage still requires review under the default policy. Static analysis works locally without a service. Independently opt-in persistent history and advisory model analysis run in a separate local service.
+**Know what your coding agent is about to run — before it runs.**
 
-The workspace contains the embedded Rust analyzer, Codex/Claude Bash and direct-file hooks, a VS Code command trace extension, a bounded session policy ledger, and an opt-in execution gate. `analyze` and hook assessment never execute candidate commands. **`run` executes a command inside native containment.** Hooks remain analysis adapters: installing them does not automatically route host execution through the gate.
+Distill is a local command safety analyzer and live trace viewer for AI coding agents (**Codex**, **Claude Code**, and **Antigravity CLI**). It inspects shell commands and direct file edits before execution, clearly separates what it knows from what it doesn't, blocks critical actions until a human approves, and optionally adds fast AI-assisted verdicts using your chosen provider.
+
+---
+
+## Key Features
+
+- **Fast local static analysis** — Runs completely offline in Rust with Tree-sitter and bounded interpreters for shell scripts, Python, Node/npm, Git, Docker, SQL, Makefiles, and package managers. Analyzing a command never executes it.
+- **Honest verdicts** — Keeps **Impact**, **Coverage**, and **Policy Decision** separate. If Distill can't prove what a script or unknown binary does, it marks it `UNKNOWN` or `Partial` instead of guessing `SAFE`.
+- **Works with your coding agents** — Native hooks for **Codex**, **Claude Code**, and **Antigravity CLI (`agy`)**, with pure-Rust setup (no Python required).
+- **One-install VS Code extension** — The [Distill VS Code extension](extensions/vscode/README.md#install-and-connect) bundles the checksum-verified `distill` CLI and background service, exposes `distill` to your terminal automatically, discovers installed agent tools in **LLM settings**, and connects hooks with a single approval prompt.
+- **Human-in-the-loop critical protection** — `CRITICAL` commands always require explicit human approval, even in advisory or auto-approve modes. On macOS, Distill opens a native foreground approval dialog with **Don't Allow** / **Allow Once** and expandable findings.
+- **Optional AI model advice (off by default)** — Enable background advice for unresolved commands using **OpenAI** (including **OpenAI Decisions** with `gpt-6-luna`), **Anthropic Claude**, **Google Gemini**, or local **llama.cpp / vLLM** servers. Configure once in VS Code **LLM settings** and share across all connected agents.
+- **Privacy by design** — VS Code command traces stay strictly in memory and clear automatically on window reload. Command output capture defaults to off, and API keys are stored only in VS Code's encrypted SecretStorage.
+- **Opt-in native sandboxing** — Run commands inside OS-level containment (`distill run`) using macOS Seatbelt or Linux Landlock + seccomp.
+
+---
 
 ## Build and install
 
-For VS Code users, the [Distill extension](extensions/vscode/README.md#install-and-connect) bundles and automatically installs the CLI and optional service. Install the platform-specific VSIX, open a trusted local folder, and choose **Connect Distill** once. Review the named **Distill for Codex** or **Distill for Claude Code** handlers in your agent. No separate CLI, Rust, or Python installation is required.
+### Option 1: VS Code Extension (Recommended)
+
+No Rust, Cargo, or separate CLI install required:
+
+1. Install **Distill — Chat Command Trace** in VS Code (from the Marketplace or via **Extensions: Install from VSIX…**).
+2. Open a trusted local folder. Distill automatically installs the bundled `distill` CLI and service, adds `distill` to VS Code's integrated terminal `PATH`, and links `~/.local/bin/distill` if no custom binary exists.
+3. Approve the single **Connect Distill** prompt (or open **LLM settings** in the Distill sidebar to see all detected tools and connect Codex, Claude Code, and Antigravity CLI with one click).
+4. In Codex, trust **Distill for Codex** in `/hooks`. Restart Claude Code or Antigravity CLI (`agy`) to load their hooks.
+
+See the [VS Code extension guide](extensions/vscode/README.md#install-and-connect) for full details.
+
+### Option 2: Standalone CLI (From Source)
+
+Requires a Rust toolchain (edition 2024):
 
 ```sh
-cargo test --workspace
 cargo install --path crates/distill-cli --force
-# Preview user-level definitions, then install them:
-distill setup codex --check --workspace-root /absolute/workspace
-distill setup codex --labels --workspace-root /absolute/workspace
-distill doctor --json --workspace-root /absolute/workspace
+cargo install --path crates/distill-service --force
+
+# Auto-detect installed agents (Antigravity CLI, Codex, Claude Code) and set up hooks:
+distill setup
+
+# Or target a specific agent (use --check first to preview without writing):
+distill setup antigravity --check
+distill setup antigravity
+distill setup codex --labels --workspace-root "$PWD"
+distill setup claude --workspace-root "$PWD"
+
+# Verify installation and hook health:
+distill doctor
 ```
 
-Setup writes user-owned hook definitions, an isolated Python launcher, and a separate policy file under `~/.config/distill`. It pins the absolute CLI path and SHA-256, preserves unrelated handlers and existing strict mode, and leaves project files untouched. Rerunning setup preserves the host's stored policy and labels; `--config` deliberately replaces the stored policy. After upgrading the binary, rerun setup to refresh its pin. Codex may require reviewing and trusting changed definitions in `/hooks`. User hooks do not establish managed enforcement against project configuration or an agent that can modify user files.
+Hook setup pins the SHA-256 of your `distill` binary, writes policies under `~/.config/distill/`, preserves unrelated hooks, and never modifies project files unless you explicitly pass `--scope workspace`.
 
-Bundled defaults are strict. Pass an explicit reviewed advisory policy, such as a customized [example](config.example.toml), to `setup --config` when advisory behavior is desired. Advisory hooks show findings and preserve host permission checks for noncritical verdicts. **CRITICAL verdicts require a human decision in every hook mode**, including advisory mode and automatic approval. On macOS the supervised CLI displays a compact Distill-owned AppKit alert brought to the foreground across Spaces. The exact command and a short reason stay visible; **Details** expands the full directory, findings, and optional AI explanation. Only **Allow Once** releases that invocation; **Don't Allow**, Escape, closing the dialog, timeout, unavailable GUI, or changed inspected files/policy deny it. Chat/model approval cannot substitute for the click. This is a Distill dialog, since Codex PreToolUse has no native ask response. The parser retains its six-second watchdog; the dialog has a separate 120-second response window, and installed pre-execution hooks have a 150-second timeout. Other host permission checks still apply. Headless checks can use `hook --no-prompt`, which always denies CRITICAL commands. Other platforms currently retain the denial fallback. Strict Codex hooks also deny other commands requiring review because PreToolUse has no native ask response; Claude can request native review. A modeled safe/low command does not produce an automatic permission grant in strict mode.
+---
 
 ## Analyze commands
+
+Inspect any command, script, or config file without executing it:
 
 ```sh
 distill analyze --command 'echo hello' --human
@@ -30,67 +68,88 @@ distill inspect --format dockerfile --file Dockerfile
 distill coverage --input saved-reports.json
 ```
 
-Reports include impact, conservative approval risk, decision, coverage gaps, command digest, and hashes of inspected source/build files. Unsupported behavior remains partial or opaque. Resource exhaustion and watchdog expiry produce HIGH and deny, regardless of the incomplete-policy setting.
+Each report includes:
 
-Bash structure and selected source languages use Tree-sitter plus bounded interpretation. Specialized profiles model file operations, Git, compilers, package scripts, and selected system tools. Reviewed capability adapters retain nested execution and remote effects for tools such as tar, xargs, SSH, package launchers, cloud CLIs, and SQL clients. Narrow literal `sed` printing/counting and `nl` numbering profiles account for source reads. Dockerfile, CI, SQL, awk, and sed artifact inspection extracts selected literal effects and always retains incomplete coverage. See [the supported model](docs/static-analysis.md) and [0.4 implementation notes](docs/v04-implementation.md).
+| Field | Meaning |
+| --- | --- |
+| **Impact** | Modeled severity (`SAFE`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or `UNKNOWN`) |
+| **Coverage** | Whether the command was fully `Accounted`, `Partial`, or `Opaque` |
+| **Decision** | Policy action (`allow`, `ask`, or `deny`) |
+| **Findings & Gaps** | Specific modeled effects (file writes, deletes, network, nested exec) and any unmodeled parts |
 
-Dedicated adapters also describe Python package/module operations, Git configuration and outputs, Docker host access, curl uploads/configuration/output files, Go builds, C/C++ compiler extensions, Cargo build scripts, and Java compilation. Install/removal operations remain reviewable across common package managers. Application bundles and installed executable directories receive shared protected-path treatment. See [tool coverage and limits](docs/tool-coverage.md); recognized behavior does not imply that arbitrary application code has been proven safe.
+Deep dives: [Static analysis model](docs/static-analysis.md) · [Tool coverage & limits](docs/tool-coverage.md) · [Semantic gap design](docs/semantic-gap-design.md)
 
-Typed argument grammars bind Git diff outputs, no-index inputs, and database-client programs/files to shared effects. Bounded SQL AST analysis collects modifying CTEs, distinguishes executing from plan-only statements, and evaluates supported constant predicates with SQL NULL semantics. Client shell commands and native loaders route through reviewed capabilities. These models contain no command-specific severity labels; configurable effect policy supplies ratings. See [the semantic-gap implementation](docs/semantic-gap-design.md).
+---
 
-Zsh uses a conservative dialect layer, not a complete Zsh grammar. Without a complete supported explicit option snapshot, it retains HIGH uncertainty. Unsupported expansion, aliases, options, modules, and grammar retain incomplete coverage. `run` establishes its own restricted shell options; ordinary hook calls do not infer a shell snapshot from the user's login environment.
+## Optional AI model advice
 
-Codex's `Bash` hook name can represent other execution shells. If the host omits `tool_input.shell`, Distill uses the Bash subset to discover conditional effects, marks coverage incomplete, and retains at least HIGH approval risk. Fully accounted commands such as `pwd` and `git status --short` retain a conditional SAFE impact rating; unmodeled commands and syntax remain UNKNOWN. It does not infer the execution shell or options from the hook process. Known CRITICAL effects still require the human dialog when shell metadata is missing.
+Static analysis works locally with zero API keys. When you want a second opinion on `UNKNOWN` or partially covered commands:
 
-This is a host-input limitation, separate from cached hook definitions or model advice. Some hosts normalize unified-exec calls to a `Bash` event containing only `tool_input.command`; setting shell/workdir on the execution call does not guarantee those fields reach the hook. Distill preserves supplied shell/workdir fields, but cannot reconstruct omitted execution facts from `$SHELL`, the launcher's shell, or a previous command. Metadata-only gaps skip the optional model service and record `judge.status = "skipped"`, retaining the coverage warning and HIGH review floor. Additional unresolved code or dependency gaps remain eligible for model advice.
+1. Click **LLM settings** in the Distill VS Code sidebar (or run **Distill: Configure LLM Router**).
+2. Pick a provider:
+   - **OpenAI / compatible API** — standard Chat Completions or **OpenAI Decisions (`gpt-6-luna`)** for fast, low-cost severity classification
+   - **Anthropic Claude** — native Messages API
+   - **Google Gemini** — native `generateContent` API
+   - **Local servers** — `llama.cpp` (port 8080) or `vLLM` (port 8000)
+3. Enter your API key (saved in VS Code's encrypted SecretStorage) and click **Apply settings**.
 
-Opt-in hook diagnostics can be installed with `distill setup codex --debug-log /absolute/private/directory/hooks.jsonl`, or enabled for one invocation with `distill hook codex --debug-log /absolute/private/directory/hooks.jsonl`. The parent directory must exist. The JSONL log records hook entry before the analysis worker starts, the assessment, and the final response (including watchdog failures). Records contain session/tool IDs, incoming field names, shell/options/cwd metadata, input digests, and verdicts. Command text, tool output, and environment values are omitted. Files must be private and user-owned; logging stops at 8 MiB and diagnostic errors do not change hook decisions. Omit `--debug-log` on a subsequent setup to disable it. This observes the host-to-hook boundary; activity before hook dispatch requires host-side logging.
+Model advice runs in the background through the local `distill-service` daemon so hooks stay fast, is cached in memory for 60 seconds during an active session, and can never override a `CRITICAL` static block or silently grant execution approval.
 
-## Signed approval labels
+---
 
-Optional Codex `--labels` setup creates a private HMAC key. The hook adds a fixed severity/coverage comment, authenticated against the exact comment and command bytes. Only authentic leading labels are stripped before reassessment; forged comments remain inert source text. Labels contain no raw filename or argument-derived reason. Existing command text is preserved apart from replacing an authentic leading label.
+## Critical-command protection
 
-The documented Codex rewrite schema requires `permissionDecision: "allow"` with `updatedInput`. Normal host permission checks still apply; this is not a PermissionRequest approval. Omit labels for a nonmutating advisory response. Hook launch failures remain subject to the host's timeout/error behavior. [Codex hook contract](https://learn.chatgpt.com/docs/hooks).
+- **Always gated:** `CRITICAL` verdicts (such as recursive deletion of root/home directories or `curl ... | bash`) always require human approval in every mode.
+- **macOS native alert:** Opens a compact foreground dialog showing the exact command, short reason, and expandable **Details** (directory, findings, and optional plain-language AI explanation). Only clicking **Allow Once** permits execution; Escape, dismissal, timeout, or modified files deny it.
+- **Headless / non-macOS:** Fails closed (`deny`). Use `--no-prompt` for non-interactive testing.
 
-## Session policy and privacy
+---
 
-The enabled ledger records bounded hashes, effect labels, timestamps, decisions, and explicit shell-option names in private user files. It correlates completed secret reads/copies with later network transfers, downloaded files with later execution, and repeated equivalent review attempts. A proposed effect becomes session evidence only after a matching completion. It does not record command text or output and is separate from editor history.
+## Privacy and session lifetime
 
-Defaults are a two-hour entry TTL, 1,000 entries per session, three prior equivalent review attempts before denial, 2 MiB per session file, and global caps of 256 files / 64 MiB. Corruption, contention, and capacity limits require review. TTL expiration removes entries on access, not idle files. `distill ledger-clear --session ID --source codex --cwd /absolute/workspace` clears a session, including corrupt state; administrators can remove obsolete ledger files when no hooks are using them. This is bounded effect correlation, not general interprocedural or byte-level taint analysis.
+- **In-memory traces:** VS Code command history lives only in RAM and clears automatically on window reload or quit.
+- **Output capture off by default:** Only command metadata and verdicts are recorded unless you opt in with `[privacy] capture_output = true`.
+- **Encrypted credentials:** API keys entered in VS Code stay in SecretStorage, never in `settings.json`, policy files, or logs.
+- **Opt-in diagnostics:** For troubleshooting, CLI users can pass `--debug-log /absolute/private/path.jsonl` to `distill setup` or `distill hook` (redacted, user-owned `0600`, capped at 8 MiB). Omit `--debug-log` to disable.
+- **Optional session ledger:** Standalone CLI users can opt into a hashed local policy ledger (`[ledger] enabled = true`) to correlate secret reads with later network sends or repeated retries; clear anytime with `distill ledger-clear`.
 
-Editor history stays in a bounded memory broker and clears when the extension host reloads or exits. The extension disables durable history and its managed approval ledger; API keys entered in its settings form are remembered in encrypted VS Code SecretStorage. Its private Unix socket uses peer-UID verification and token authentication. Presentation redaction is best effort. **Output capture defaults off**; opt in with `[privacy] capture_output = true`. The ledger persists hashed policy state even when the extension is absent. See [the extension guide](extensions/vscode/README.md).
+---
 
 ## Contained execution
 
+`analyze` and agent hooks never execute commands. To run a command inside native OS containment, use `distill run`:
+
 ```sh
-# Analyze and obtain a receipt without executing:
-distill run --command 'echo hello' --cwd /absolute/workspace --check
-# Execute an allowed command:
-distill run --command 'echo hello' --cwd /absolute/workspace
-# For a review decision, inspect --check and supply its exact execution_binding:
-distill run --command 'touch output.txt' --cwd /absolute/workspace --write /absolute/workspace --approve RECEIPT
+# 1. Analyze and generate an execution receipt without running:
+distill run --command 'touch output.txt' --cwd "$PWD" --write "$PWD" --check
+
+# 2. Run an allowed command directly:
+distill run --command 'echo hello' --cwd "$PWD"
+
+# 3. Approve a review-required command with its exact receipt:
+distill run --command 'touch output.txt' --cwd "$PWD" --write "$PWD" --approve RECEIPT
 ```
 
-Receipts bind command, policy, source dependencies, cwd, shell hash, backend, timeout, and write grants. Denials cannot be overridden. Dependencies are rechecked immediately before spawn; this is **not an atomic filesystem snapshot**. The gate clears inherited environment, supplies scratch HOME/TMPDIR, null stdin, resource limits, a wall timeout, and process-group cleanup. Workspace access is read-only unless explicit write grants are supplied. Network and privileged IPC are blocked.
+Containment strips inherited environment variables, uses scratch `HOME`/`TMPDIR`, blocks network and privileged IPC, keeps the workspace read-only unless `--write` is explicitly granted, and enforces macOS Seatbelt or Linux Landlock + seccomp.
 
-macOS uses a deny-default Seatbelt profile. Linux requires Landlock ABI >= 3 and architecture-checked seccomp; its additive filesystem grants require a small clean staging workspace and reject credentials, control directories, and symlinks. Unsupported backends fail closed. Linux runtime enforcement must be verified on a Linux kernel; compilation on macOS does not establish containment. Native sandbox policy is an additional boundary, not a claim that arbitrary programs are proven safe.
+---
 
-## Verification and development
+## Development and verification
 
 ```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -W clippy::pedantic -D warnings
+cargo test --workspace
 make check
 make smoke
 make test-extension
-DISTILL_SANDBOX_TESTS=1 cargo test -p distill-cli --test runtime -- --ignored
 cd extensions/vscode && npm run package
 ```
 
-Tests include real hook schemas, signed-label forgery, session isolation/retries, stale dependency receipts, actual macOS containment, 3,600 hazard transformations, 2,048 deterministic fuzz inputs, and 200 literal shell-oracle cases. `fuzz/` supplies a cargo-fuzz target and retained non-shell-whitespace regression. CI runs Mac/Linux checks and instrumented nightly fuzzing. Local stable libFuzzer smoke runs are not coverage-guided evidence. Corpus scores are regression results, not general detection accuracy.
+See [0.5 implementation and testing](docs/v05-implementation.md) and [verdict audit](docs/verdict-audit-20261022.md) for architecture and benchmark details.
 
-`mine_specs.py` extracts syntax-only drafts from saved help text; every new capability requires explicit review and provenance. `coverage` ranks observed gaps without retaining raw argument values. Optional `distill-service` supplies bounded SQLite history and OpenAI-compatible, Gemini and Claude advice. Offline tools support explicit-consent usage mining, reviewed corpus evaluation, abstaining local advisers and isolated trace collection; nothing trains or traces automatically. See [0.5 implementation and testing](docs/v05-implementation.md).
+---
 
-License: [GPL-3.0](LICENSE).
+## License
 
-See the [October 22 verdict audit](docs/verdict-audit-20261022.md) for the signed-label correlation fix, independently stated verdict expectations, and measured classification corrections.
-
-Unresolved code automatically queues background model advice when routing is enabled. The hook waits at most 40 ms for local acknowledgement and retains the static review requirement while pending. The extension uses completed advice as a visibly labeled model rating when static impact is UNKNOWN; it preserves static coverage, known findings, and the original approval decision. Exact-context retries can reuse advice and raise approval risk. Work is deduplicated and bounded, with a five-second failure cooldown. Background requests default to five seconds without delaying the hook.
+Licensed under [GPL-3.0](LICENSE).
