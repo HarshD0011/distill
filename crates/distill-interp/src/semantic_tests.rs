@@ -16,7 +16,7 @@ fn request(command: &str) -> AnalyzeRequest {
         session_id: None,
         source: Integration::Cli,
         budget_ms: 900,
-        context: Default::default(),
+        context: distill_core::ExecutionContext::default(),
     }
 }
 fn score(request: &AnalyzeRequest, config: &Config) -> Report {

@@ -1,10 +1,9 @@
 //! Bounded, memory-only model work. Enqueue never waits for a provider response.
-use super::*;
+use super::{App, Arc, BTreeMap, Duration, Instant, Path, PathBuf, Value, json, providers, text};
 
 const MAX_JOBS: usize = 256;
 const MAX_RUNNING: usize = crate::concurrency::MAX_MODEL_REQUESTS;
-const SUCCESS_TTL: Duration = Duration::from_secs(60);
-const FAILURE_TTL: Duration = Duration::from_secs(5);
+const CACHE_TTL: Duration = Duration::from_mins(1);
 
 struct Job {
     updated: Instant,
@@ -14,13 +13,26 @@ struct Job {
 pub(super) struct Jobs {
     entries: BTreeMap<String, Job>,
     running: usize,
-    cooldown: Option<Instant>,
-    last_failure: Option<String>,
     waiting: Vec<(String, Value, Instant)>,
     batch_scheduled: bool,
 }
 
 impl App {
+    pub(super) fn clear_session(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.clear();
+        }
+        if let Ok(mut jobs) = self.jobs.lock() {
+            jobs.entries
+                .retain(|_, job| job.value["status"] == "pending");
+        }
+    }
+
+    pub(super) fn waiting_count(&self) -> usize {
+        self.jobs.lock().map_or(0, |jobs| jobs.waiting.len())
+    }
+
+    #[allow(clippy::too_many_lines)]
     pub(super) fn enqueue(self: &Arc<Self>, mut params: Value) -> Result<Value, String> {
         if !self.config.judge.enabled || params["model_policy_digest"] != self.config.model_digest()
         {
@@ -38,7 +50,7 @@ impl App {
         if params.to_string().len() > 65536 {
             return Err("Judge payload exceeds limit".into());
         }
-        if params["command"].as_str().is_none_or(|v| v.is_empty()) {
+        if params["command"].as_str().is_none_or(str::is_empty) {
             return Err("Judge command is missing".into());
         }
         if !Path::new(text(&params, "cwd")?).is_absolute() {
@@ -56,26 +68,32 @@ impl App {
             .as_bytes(),
         );
         let mut jobs = self.jobs.lock().map_err(|_| "Model queue unavailable")?;
-        jobs.entries.retain(|_, job| {
-            job.value["status"] == "pending"
-                || job.updated.elapsed()
-                    < if job.value["status"] == "advisory" {
-                        SUCCESS_TTL
-                    } else {
-                        FAILURE_TTL
-                    }
-        });
-        if let Some(job) = jobs.entries.get(&key) {
+        // Keep completed advisory verdicts for the active session (until clear_session/stop).
+        // Evict oldest completed entries only if we reach the bounded memory cap.
+        while jobs.entries.len() >= MAX_JOBS {
+            let oldest = jobs
+                .entries
+                .iter()
+                .filter(|(_, job)| job.value["status"] != "pending")
+                .min_by_key(|(_, job)| job.updated)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(old_key) => {
+                    jobs.entries.remove(&old_key);
+                }
+                None => break,
+            }
+        }
+        if let Some(job) = jobs.entries.get(&key)
+            && (job.value["status"] == "pending"
+                || (job.value["status"] == "advisory" && job.updated.elapsed() < CACHE_TTL))
+        {
             let mut value = job.value.clone();
             value["cached"] = json!(value["status"] == "advisory");
             return Ok(value);
         }
-        if jobs.cooldown.is_some_and(|until| until > Instant::now()) {
-            return Ok(
-                json!({"status":"unavailable","reason":"Recent model request failed; retry after the brief cooldown.","detail":jobs.last_failure,"retry_after_ms":5000}),
-            );
-        }
-        if (jobs.running >= MAX_RUNNING && !jobs.batch_scheduled)
+        if ((jobs.running >= MAX_RUNNING || self.requests.in_flight() >= MAX_RUNNING)
+            && !jobs.batch_scheduled)
             || jobs.entries.len() >= MAX_JOBS
             || jobs.waiting.len() >= 16
             || (!jobs.waiting.is_empty()
@@ -110,40 +128,62 @@ impl App {
             jobs.running += 1;
             drop(jobs);
             let app = Arc::clone(self);
-            if std::thread::Builder::new().name("distill-severity-batch".into()).spawn(move || {
-                // Fixed from the first arrival; a stream of new commands cannot
-                // keep extending the window and starve the oldest command.
-                std::thread::sleep(Duration::from_millis(app.config.judge.batch_window_ms));
-                let batch = {
-                    let Ok(mut jobs) = app.jobs.lock() else { return; };
-                    jobs.batch_scheduled = false;
-                    std::mem::take(&mut jobs.waiting)
-                };
-                let queued_ms = batch.iter().map(|(_,_,time)| time.elapsed().as_millis() as u64).max().unwrap_or(0);
-                let remaining = app.config.judge.background_deadline_ms.saturating_sub(queued_ms);
-                let params: Vec<_> = batch.iter().map(|(_,value,_)| value.clone()).collect();
-                let result = app.judge_severities(&params, Duration::from_millis(remaining));
-                if let Ok(mut jobs) = app.jobs.lock() {
-                    jobs.running = jobs.running.saturating_sub(1);
-                    let values = match result {
-                        Ok(values) => values,
-                        Err(error) => {
-                            jobs.cooldown = Some(Instant::now() + FAILURE_TTL);
-                            jobs.last_failure = Some(error.clone());
-                            vec![json!({"status":"unavailable","reason":error,"retry_after_ms":5000}); batch.len()]
-                        }
+            if std::thread::Builder::new()
+                .name("distill-severity-batch".into())
+                .spawn(move || {
+                    // Fixed from the first arrival; a stream of new commands cannot
+                    // keep extending the window and starve the oldest command.
+                    std::thread::sleep(Duration::from_millis(app.config.judge.batch_window_ms));
+                    let batch = {
+                        let Ok(mut jobs) = app.jobs.lock() else {
+                            return;
+                        };
+                        jobs.batch_scheduled = false;
+                        std::mem::take(&mut jobs.waiting)
                     };
-                    for ((key,_,created), mut value) in batch.into_iter().zip(values) {
-                        value["request_digest"] = json!(key);
-                        value["elapsed_ms"] = json!(created.elapsed().as_millis());
-                        value["queue_ms"] = json!(queued_ms);
-                        jobs.entries.insert(key, Job { updated: Instant::now(), value });
+                    let queued_ms = batch
+                        .iter()
+                        .map(|(_, _, time)| {
+                            u64::try_from(time.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    let remaining = app
+                        .config
+                        .judge
+                        .background_deadline_ms
+                        .saturating_sub(queued_ms);
+                    let params: Vec<_> = batch.iter().map(|(_, value, _)| value.clone()).collect();
+                    let result = app.judge_severities(&params, Duration::from_millis(remaining));
+                    if let Ok(mut jobs) = app.jobs.lock() {
+                        jobs.running = jobs.running.saturating_sub(1);
+                        let values = match result {
+                            Ok(values) => values,
+                            Err(error) => {
+                                vec![json!({"status":"unavailable","reason":error}); batch.len()]
+                            }
+                        };
+                        for ((key, _, created), mut value) in batch.into_iter().zip(values) {
+                            value["request_digest"] = json!(key);
+                            value["elapsed_ms"] = json!(created.elapsed().as_millis());
+                            value["queue_ms"] = json!(queued_ms);
+                            jobs.entries.insert(
+                                key,
+                                Job {
+                                    updated: Instant::now(),
+                                    value,
+                                },
+                            );
+                        }
                     }
-                }
-            }).is_err() {
+                })
+                .is_err()
+            {
                 if let Ok(mut jobs) = self.jobs.lock() {
-                    let keys: Vec<_> = jobs.waiting.drain(..).map(|(key,_,_)| key).collect();
-                    for key in keys { jobs.entries.remove(&key); }
+                    let keys: Vec<_> = jobs.waiting.drain(..).map(|(key, _, _)| key).collect();
+                    for key in keys {
+                        jobs.entries.remove(&key);
+                    }
                     jobs.batch_scheduled = false;
                     jobs.running = jobs.running.saturating_sub(1);
                 }
@@ -183,17 +223,13 @@ impl App {
                         value
                     }
                     Err(error) => {
-                        json!({"status":"unavailable","reason":error,"retry_after_ms":5000})
+                        json!({"status":"unavailable","reason":error})
                     }
                 };
                 value["request_digest"] = json!(thread_key);
                 value["elapsed_ms"] = json!(started.elapsed().as_millis());
                 if let Ok(mut jobs) = app.jobs.lock() {
                     jobs.running = jobs.running.saturating_sub(1);
-                    if value["status"] != "advisory" {
-                        jobs.cooldown = Some(Instant::now() + FAILURE_TTL);
-                        jobs.last_failure = value["reason"].as_str().map(str::to_owned);
-                    }
                     jobs.entries.insert(
                         thread_key,
                         Job {
@@ -246,7 +282,7 @@ impl App {
             .max(classifier)
     }
 
-    pub(super) fn advice_results(&self, params: Value) -> Result<Value, String> {
+    pub(super) fn advice_results(&self, params: &Value) -> Result<Value, String> {
         if !self.config.judge.enabled || params["model_policy_digest"] != self.config.model_digest()
         {
             return Err("Model routing is disabled or its policy changed".into());
@@ -263,7 +299,8 @@ impl App {
         }
         let jobs = self.jobs.lock().map_err(|_| "Model queue unavailable")?;
         let values: Vec<_> = keys.iter().map(|key| {
-            jobs.entries.get(key.as_str().unwrap()).filter(|job| job.value["status"] == "pending" || job.updated.elapsed() < SUCCESS_TTL).map(|job| job.value.clone()).unwrap_or_else(|| json!({"status":"expired","request_digest":key,"reason":"Background result expired or service restarted; retry the command for a fresh assessment."}))
+            jobs.entries
+                .get(key.as_str().unwrap()).map_or_else(|| json!({"status":"expired","request_digest":key,"reason":"Background result cleared or service restarted; retry the command for a fresh assessment."}), |job| job.value.clone())
         }).collect();
         Ok(json!({"results":values}))
     }

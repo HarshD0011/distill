@@ -120,7 +120,7 @@ test('a verified old Unix recorder is replaced automatically without retaining s
   process.env.DISTILL_TRACE_DIR = directory; process.env.VSCODE_PID = String(owner.pid);
   t.after(() => { for (const [name, value] of [['DISTILL_TRACE_DIR', previous.directory], ['VSCODE_PID', previous.pid]]) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
   const upgraded = await require('../src/client').connectBroker([repository], binary, 'upgraded-host');
-  assert.equal(upgraded.broker_version, 10); assert.notEqual(upgraded.broker_pid, endpoint.broker_pid);
+  assert.equal(upgraded.broker_version, require('../src/transport').BROKER_VERSION); assert.notEqual(upgraded.broker_pid, endpoint.broker_pid);
   assert.deepEqual((await rpc(upgraded, { action: 'snapshot' })).sessions, []);
   await rpc(upgraded, { action: 'release', clientId: 'upgraded-host' });
 });

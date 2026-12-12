@@ -266,7 +266,7 @@ fn advisory_critical_is_blocked_on_both_hosts() {
 }
 
 #[test]
-fn advisory_failure_emits_unknown_without_a_permission_decision() {
+fn advisory_failure_fails_closed_with_unknown_denial() {
     let output = run_hook(
         "codex",
         &["--mode", "advisory"],
@@ -278,7 +278,11 @@ fn advisory_failure_emits_unknown_without_a_permission_decision() {
             .unwrap()
             .contains("Severity: UNKNOWN")
     );
-    assert!(output.get("hookSpecificOutput").is_none());
+    assert_eq!(
+        output["hookSpecificOutput"]["hookEventName"],
+        "PermissionRequest"
+    );
+    assert_eq!(output["hookSpecificOutput"]["decision"]["behavior"], "deny");
 }
 
 #[test]
@@ -320,17 +324,40 @@ fn codex_command_label_flag_produces_an_advisory_pretool_rewrite() {
 }
 
 #[test]
-fn codex_command_label_failure_is_unknown_and_preserves_escalation() {
+fn codex_command_label_failure_fails_closed_without_allow_rewrite() {
     let output = run_hook(
         "codex",
         &["--mode", "advisory", "--label-command"],
         br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo hello","shell":"/bin/sh","sandbox_permissions":"require_escalated"}}"#,
     );
-    let input = &output["hookSpecificOutput"]["updatedInput"];
-    let command = input["command"].as_str().unwrap();
-    assert!(command.starts_with("# Distill severity: UNKNOWN"));
-    assert_eq!(command.split_once('\n').unwrap().1, "echo hello");
-    assert_eq!(input["sandbox_permissions"], "require_escalated");
+    assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(output["hookSpecificOutput"].get("updatedInput").is_none());
+}
+
+#[test]
+fn antigravity_hook_pretooluse_and_stop_end_to_end() {
+    let safe = run_hook(
+        "antigravity",
+        &["--mode", "strict"],
+        br#"{"conversationId":"conv-e2e","workspacePaths":["/tmp"],"hookEventName":"PreToolUse","cwd":"/tmp","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"echo ok"}},"stepIdx":1}"#,
+    );
+    assert_eq!(safe["decision"], "allow");
+    assert!(safe.get("hookSpecificOutput").is_none());
+
+    let critical = run_hook(
+        "agy",
+        &["--mode", "strict"],
+        br#"{"conversationId":"conv-e2e","workspacePaths":["/tmp"],"hookEventName":"PreToolUse","cwd":"/tmp","toolCall":{"id":"t2","name":"run_command","args":{"CommandLine":"rm -rf /"}},"stepIdx":2}"#,
+    );
+    assert_eq!(critical["decision"], "deny");
+    assert!(critical.get("hookSpecificOutput").is_none());
+
+    let stop = run_hook(
+        "antigravity",
+        &["--mode", "strict"],
+        br#"{"conversationId":"conv-e2e","workspacePaths":["/tmp"],"hookEventName":"Stop","cwd":"/tmp"}"#,
+    );
+    assert_eq!(stop, serde_json::json!({}));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Compact, strictly positional reviews. They can raise risk, never prove safety.
-use super::*;
+use super::{App, Duration, Read, Value, json, providers};
 use distill_core::Severity;
 
 pub(super) fn parse(text: &str, count: usize) -> Result<Vec<Severity>, String> {
@@ -70,7 +70,7 @@ impl App {
             self.config.judge.background_deadline_ms,
         )))
         .send()
-        .map_err(providers::transport_error)?;
+        .map_err(|e| providers::transport_error(&e))?;
         if !response.status().is_success() {
             return Err(format!(
                 "Model endpoint returned HTTP {}",

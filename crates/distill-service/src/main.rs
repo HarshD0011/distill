@@ -1,4 +1,4 @@
-//! Optional service. Neither SQLite nor HTTP is linked into the hook binary.
+//! Optional service. Neither `SQLite` nor HTTP is linked into the hook binary.
 // The existing server is compile-checked on Windows but remains unreachable
 // until authenticated Windows transport is implemented.
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -20,9 +20,22 @@ use std::{
 use std::{io::Write, sync::atomic::AtomicUsize};
 mod background;
 mod concurrency;
+mod debug_log;
 mod descriptions;
 mod providers;
 mod severity;
+
+#[cfg(unix)]
+static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_termination_signal(_sig: libc::c_int) {
+    SIGNAL_STOP.store(true, Ordering::SeqCst);
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 #[derive(Parser)]
 #[command(version=distill_core::PRODUCT_VERSION)]
@@ -34,6 +47,9 @@ struct Args {
     owner_pid: Option<i32>,
     #[arg(long)]
     credential_stdin: bool,
+    /// CLI-only testing-phase structured diagnostic log path (absolute, private 0600).
+    #[arg(long)]
+    debug_log: Option<PathBuf>,
 }
 struct App {
     config: Config,
@@ -45,13 +61,17 @@ struct App {
     jobs: Mutex<background::Jobs>,
     credential: distill_core::credentials::ServiceCredential,
     requests: concurrency::Requests,
+    debug_log: Option<PathBuf>,
 }
 
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
 }
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     v[key]
@@ -61,7 +81,7 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 fn session_key(event: &Value) -> Result<String, String> {
     let source = text(event, "source")?;
-    if !["codex", "claude", "cli"].contains(&source) {
+    if !["codex", "claude", "antigravity", "cli"].contains(&source) {
         return Err("Unsupported event source".into());
     }
     let cwd = text(event, "session_cwd")?;
@@ -149,13 +169,15 @@ impl App {
             rusqlite::params![event_id, key, tool_id, kind, timestamp, cwd, payload],
         )
         .map_err(|e| e.to_string())?;
-        let cutoff = now().saturating_sub(i64::from(self.config.history.retention_days) * 86400000);
+        let cutoff =
+            now().saturating_sub(i64::from(self.config.history.retention_days) * 86_400_000);
+        let max_events = i64::try_from(self.config.service.max_events).unwrap_or(i64::MAX);
         tx.execute("DELETE FROM events WHERE timestamp<?1", [cutoff])
             .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM events WHERE event_id IN(SELECT event_id FROM events ORDER BY timestamp DESC LIMIT -1 OFFSET ?1)",[self.config.service.max_events as i64]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM events WHERE event_id IN(SELECT event_id FROM events ORDER BY timestamp DESC LIMIT -1 OFFSET ?1)", [max_events]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM feedback WHERE timestamp<?1", [cutoff])
             .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM feedback WHERE id IN(SELECT id FROM feedback ORDER BY id DESC LIMIT -1 OFFSET ?1)",[self.config.service.max_events as i64]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM feedback WHERE id IN(SELECT id FROM feedback ORDER BY id DESC LIMIT -1 OFFSET ?1)", [max_events]).map_err(|e| e.to_string())?;
         let mut bytes: i64 = tx
             .query_row(
                 "SELECT COALESCE(SUM(length(payload)),0) FROM events",
@@ -163,7 +185,9 @@ impl App {
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        while bytes as u64 > self.config.service.max_bytes.saturating_sub(1024 * 1024) {
+        while u64::try_from(bytes).unwrap_or(0)
+            > self.config.service.max_bytes.saturating_sub(1024 * 1024)
+        {
             let (id, len): (String, i64) = tx
                 .query_row(
                     "SELECT event_id,length(payload) FROM events ORDER BY timestamp LIMIT 1",
@@ -184,27 +208,31 @@ impl App {
         if root.is_some_and(|v| !v.is_absolute()) {
             return Err("Query root must be absolute".into());
         }
+        let normalized_root = root.map(normalize_path);
         let session = params.get("session_key").and_then(Value::as_str);
-        let limit = params["limit"]
-            .as_u64()
-            .unwrap_or(1000)
-            .min(self.config.service.max_events as u64) as usize;
-        let offset = params["offset"].as_u64().unwrap_or(0).min(100000) as usize;
+        let limit = usize::try_from(
+            params["limit"]
+                .as_u64()
+                .unwrap_or(1000)
+                .min(self.config.service.max_events as u64),
+        )
+        .unwrap_or(usize::MAX);
+        let offset = usize::try_from(params["offset"].as_u64().unwrap_or(0).min(100_000))
+            .unwrap_or(usize::MAX);
         let locked = self.db.lock().map_err(|_| "History unavailable")?;
         let db = locked.as_ref().ok_or("Persistent history is disabled")?;
         let mut statement=db.prepare("SELECT session_key,cwd,payload FROM events WHERE timestamp>=?1 ORDER BY timestamp DESC LIMIT ?2").map_err(|e|e.to_string())?;
-        let cutoff = now().saturating_sub(i64::from(self.config.history.retention_days) * 86400000);
+        let cutoff =
+            now().saturating_sub(i64::from(self.config.history.retention_days) * 86_400_000);
+        let max_events = i64::try_from(self.config.service.max_events).unwrap_or(i64::MAX);
         let rows = statement
-            .query_map(
-                rusqlite::params![cutoff, self.config.service.max_events as i64],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
+            .query_map(rusqlite::params![cutoff, max_events], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
             .map_err(|e| e.to_string())?;
         let mut events = Vec::new();
         let mut session_keys = std::collections::BTreeSet::new();
@@ -214,7 +242,9 @@ impl App {
         for row in rows {
             let (key, cwd, payload) = row.map_err(|e| e.to_string())?;
             if session.is_some_and(|v| v != key)
-                || root.is_some_and(|v| !Path::new(&cwd).starts_with(v))
+                || normalized_root
+                    .as_ref()
+                    .is_some_and(|v| !normalize_path(Path::new(&cwd)).starts_with(v))
             {
                 continue;
             }
@@ -236,19 +266,16 @@ impl App {
         let mut feedback = Vec::new();
         let mut statement=db.prepare("SELECT session_key,tool_id,kind,severity,note,timestamp FROM feedback WHERE timestamp>=?1 ORDER BY id DESC LIMIT ?2").map_err(|e|e.to_string())?;
         let rows = statement
-            .query_map(
-                rusqlite::params![cutoff, self.config.service.max_events as i64],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                    ))
-                },
-            )
+            .query_map(rusqlite::params![cutoff, max_events], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (key, tool, kind, severity, note, timestamp) = row.map_err(|e| e.to_string())?;
@@ -269,10 +296,11 @@ impl App {
         )
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
         match method {
             "hello" => Ok(
-                json!({"v":1,"version":distill_core::PRODUCT_VERSION,"policy_digest":self.config.digest(),"history_enabled":self.config.service.history_enabled,"judge_enabled":self.config.judge.enabled,"classifier_enabled":self.classifier.is_some(),"max_model_requests":concurrency::MAX_MODEL_REQUESTS,"model_requests_in_flight":self.requests.in_flight(),"capabilities":["query","feedback","export","stats","judge","judge_enqueue","judge_results","purge","idempotent-events","model-agnostic-router"]}),
+                json!({"v":1,"version":distill_core::PRODUCT_VERSION,"policy_digest":self.config.digest(),"history_enabled":self.config.service.history_enabled,"judge_enabled":self.config.judge.enabled,"classifier_enabled":self.classifier.is_some(),"max_model_requests":concurrency::MAX_MODEL_REQUESTS,"model_requests_in_flight":self.requests.in_flight(),"model_requests_waiting":self.waiting_count(),"capabilities":["query","feedback","export","stats","judge","judge_enqueue","judge_results","purge","idempotent-events","model-agnostic-router"]}),
             ),
             "record" => self.record(params["event"].clone()),
             "query" | "export" => self.query(&params),
@@ -303,7 +331,8 @@ impl App {
                     return Err("Invalid feedback severity".into());
                 }
                 db.execute("INSERT INTO feedback(session_key,tool_id,kind,severity,note,timestamp) VALUES(?1,?2,?3,?4,?5,?6)",rusqlite::params![text(&params,"session_key")?,text(&params,"tool_id")?,kind,params["severity"].as_str(),distill_core::privacy::redact(note),now()]).map_err(|e|e.to_string())?;
-                db.execute("DELETE FROM feedback WHERE id IN(SELECT id FROM feedback ORDER BY id DESC LIMIT -1 OFFSET ?1)",[self.config.service.max_events as i64]).map_err(|e|e.to_string())?;
+                let max_events = i64::try_from(self.config.service.max_events).unwrap_or(i64::MAX);
+                db.execute("DELETE FROM feedback WHERE id IN(SELECT id FROM feedback ORDER BY id DESC LIMIT -1 OFFSET ?1)", [max_events]).map_err(|e| e.to_string())?;
                 Ok(json!({"recorded":true,"changes_policy":false}))
             }
             "purge" => {
@@ -319,11 +348,16 @@ impl App {
                 let mut stmt = db
                     .prepare("SELECT DISTINCT session_key,cwd FROM events")
                     .map_err(|e| e.to_string())?;
+                let normalized_root = root.map(normalize_path);
                 let keys: Vec<String> = stmt
                     .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                     .map_err(|e| e.to_string())?
                     .filter_map(Result::ok)
-                    .filter(|(_, cwd)| root.is_none_or(|v| Path::new(cwd).starts_with(v)))
+                    .filter(|(_, cwd)| {
+                        normalized_root
+                            .as_ref()
+                            .is_none_or(|v| normalize_path(Path::new(cwd)).starts_with(v))
+                    })
                     .map(|v| v.0)
                     .collect();
                 drop(stmt);
@@ -352,9 +386,19 @@ impl App {
             }
             "judge" => self.judge(params),
             "judge_enqueue" => self.enqueue(params),
-            "judge_results" => self.advice_results(params),
-            "describe_critical" => self.describe_critical(params),
+            "judge_results" => self.advice_results(&params),
+            "describe_critical" => self.describe_critical(&params),
+            "clear_session" => {
+                self.clear_session();
+                debug_log::record(
+                    self.debug_log.as_deref(),
+                    "session_reset",
+                    json!({"cleared": true}),
+                );
+                Ok(json!({"cleared": true}))
+            }
             "stop" => {
+                self.clear_session();
                 self.stop.store(true, Ordering::SeqCst);
                 Ok(json!({"stopping":true}))
             }
@@ -376,6 +420,7 @@ impl App {
         self.judge_with_deadline(params, false)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn judge_with_deadline(&self, mut params: Value, background: bool) -> Result<Value, String> {
         if params["model_policy_digest"] != self.config.model_digest() {
             return Err(
@@ -456,7 +501,7 @@ impl App {
             .lock()
             .map_err(|_| "Cache unavailable")?
             .get(&key)
-            && created.elapsed() < Duration::from_secs(60)
+            && created.elapsed() < Duration::from_mins(1)
         {
             let mut v = value.clone();
             v["cached"] = json!(true);
@@ -472,7 +517,7 @@ impl App {
             self.credential.key(),
         )?
         .timeout(Duration::from_millis(remaining));
-        let response = request.send().map_err(providers::transport_error)?;
+        let response = request.send().map_err(|e| providers::transport_error(&e))?;
         if !response.status().is_success() {
             return Err(format!(
                 "Model endpoint returned HTTP {}",
@@ -551,15 +596,43 @@ fn validate_proposal(value: &Value) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_lines)]
 fn serve(
     config: Config,
     owner_pid: Option<i32>,
     credential: distill_core::credentials::ServiceCredential,
+    debug_log: Option<PathBuf>,
 ) -> Result<(), String> {
     use std::os::{
         fd::AsRawFd,
-        unix::{fs::PermissionsExt, net::UnixListener},
+        unix::{
+            fs::{OpenOptionsExt, PermissionsExt},
+            net::UnixListener,
+        },
     };
+    struct Cleanup(Vec<PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+    SIGNAL_STOP.store(false, Ordering::SeqCst);
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_termination_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_termination_signal as *const () as libc::sighandler_t,
+        );
+    }
     if owner_pid.is_some_and(|pid| pid <= 1 || unsafe { libc::kill(pid, 0) } != 0) {
         return Err("Editor host has exited".into());
     }
@@ -575,29 +648,19 @@ fn serve(
     }
     let lock = dir.join("service.lock");
     let mut options = fs::OpenOptions::new();
-    use std::os::unix::fs::OpenOptionsExt;
-    options.write(true).create_new(true).mode(0o600);
-    if lock.exists() {
-        let bytes = distill_core::integrity::read_private(&lock, 128)?;
-        let pid = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .filter(|v| *v > 1)
-            .ok_or("Invalid service lock; inspect it before removing")?;
-        if unsafe { libc::kill(pid, 0) } == 0 {
-            return Err("Another service owns the lock".into());
-        }
-        fs::remove_file(&lock).map_err(|e| e.to_string())?;
-    }
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW);
     let mut lock_file = options.open(&lock).map_err(|e| e.to_string())?;
-    struct Cleanup(Vec<PathBuf>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            for p in &self.0 {
-                let _ = fs::remove_file(p);
-            }
-        }
+    // Acquire an OS-level non-blocking exclusive flock without unlinking,
+    // eliminating the stale-lock TOCTOU race between concurrent starts.
+    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("Another service owns the lock".into());
     }
+    let _ = lock_file.set_len(0);
     let socket = dir.join("daemon.sock");
     let endpoint = dir.join("endpoint.json");
     let tmp = dir.join("endpoint.tmp");
@@ -619,12 +682,20 @@ fn serve(
     let mut random = [0u8; 32];
     distill_core::platform::random_bytes(&mut random)?;
     let token = distill_core::sha256(&random);
-    providers::endpoint(&config.judge)?;
-    let client = reqwest::blocking::Client::builder()
+    let judge_url = providers::endpoint(&config.judge)?;
+    let is_loopback = matches!(
+        judge_url.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
+    );
+    let mut client_builder = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_millis(1000))
-        .timeout(Duration::from_millis(config.judge.background_deadline_ms))
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_millis(config.judge.background_deadline_ms));
+    if is_loopback {
+        client_builder = client_builder.no_proxy();
+    }
+    let client = client_builder
         .build()
         .map_err(|_| "Could not initialize judge HTTPS client")?;
     let classifier = if let Some(path) = &config.service.classifier_path
@@ -658,7 +729,19 @@ fn serve(
         jobs: Mutex::new(background::Jobs::default()),
         credential,
         requests: concurrency::Requests::default(),
+        debug_log,
     });
+    debug_log::record(
+        app.debug_log.as_deref(),
+        "service_start",
+        json!({
+            "owner_pid": owner_pid,
+            "history_enabled": app.config.service.history_enabled,
+            "judge_enabled": app.config.judge.enabled,
+            "provider": app.config.judge.provider,
+            "model": app.config.judge.model,
+        }),
+    );
     if app.config.service.history_enabled
         && let Ok(entries) = fs::read_dir(dir.join("spool"))
     {
@@ -681,13 +764,19 @@ fn serve(
         .map_err(|e| e.to_string())?;
     fs::rename(tmp, &endpoint).map_err(|e| e.to_string())?;
     let active = Arc::new(AtomicUsize::new(0));
-    while !app.stop.load(Ordering::SeqCst) {
+    while !app.stop.load(Ordering::SeqCst) && !SIGNAL_STOP.load(Ordering::SeqCst) {
         if owner_pid.is_some_and(|pid| unsafe { libc::kill(pid, 0) } != 0) {
             break;
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 if active.load(Ordering::SeqCst) >= 8 {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                    let _ = writeln!(
+                        stream,
+                        "{}",
+                        json!({"ok":false,"error":"Service is busy; retry shortly"})
+                    );
                     continue;
                 }
                 active.fetch_add(1, Ordering::SeqCst);
@@ -695,6 +784,8 @@ fn serve(
                 let token = token.clone();
                 let active = active.clone();
                 std::thread::spawn(move || {
+                    let req_started = Instant::now();
+                    let mut logged_method = String::new();
                     let result = (|| -> Result<Value, String> {
                         service_ipc::verify_peer(stream.as_raw_fd())?;
                         // BSD/macOS may inherit O_NONBLOCK from the listener.
@@ -739,8 +830,20 @@ fn serve(
                         if request["v"] != 1 || supplied.len() != token.len() || difference != 0 {
                             return Err("Unauthorized service request".into());
                         }
-                        app.handle(text(&request, "method")?, request["params"].clone())
+                        let method = text(&request, "method")?;
+                        method.clone_into(&mut logged_method);
+                        app.handle(method, request["params"].clone())
                     })();
+                    debug_log::record(
+                        app.debug_log.as_deref(),
+                        "ipc_request",
+                        json!({
+                            "method": logged_method,
+                            "ok": result.is_ok(),
+                            "elapsed_ms": req_started.elapsed().as_millis(),
+                            "error": result.as_ref().err(),
+                        }),
+                    );
                     let response = match result {
                         Ok(v) => json!({"ok":true,"result":v}),
                         Err(e) => json!({"ok":false,"error":e}),
@@ -758,7 +861,7 @@ fn serve(
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                if unsafe { libc::poll(&mut descriptor, 1, 100) } < 0 {
+                if unsafe { libc::poll(&raw mut descriptor, 1, 100) } < 0 {
                     let error = std::io::Error::last_os_error();
                     if error.kind() != std::io::ErrorKind::Interrupted {
                         return Err(error.to_string());
@@ -771,11 +874,18 @@ fn serve(
             Err(error) => return Err(error.to_string()),
         }
     }
+    app.clear_session();
+    debug_log::record(
+        app.debug_log.as_deref(),
+        "service_stop",
+        json!({"signal": SIGNAL_STOP.load(Ordering::SeqCst)}),
+    );
     Ok(())
 }
 
 fn main() {
     let args = Args::parse();
+    let log_path = debug_log::resolve_path(args.debug_log);
     let result: Result<(), String> = Config::load(args.config.as_deref()).and_then(|config| {
         let credential = if args.credential_stdin {
             distill_core::credentials::ServiceCredential::read(
@@ -787,11 +897,11 @@ fn main() {
         };
         #[cfg(unix)]
         {
-            serve(config, args.owner_pid, credential)
+            serve(config, args.owner_pid, credential, log_path)
         }
         #[cfg(not(unix))]
         {
-            let _ = (config, credential);
+            let _ = (config, credential, log_path);
             Err("Authenticated Windows service transport is not implemented".into())
         }
     });

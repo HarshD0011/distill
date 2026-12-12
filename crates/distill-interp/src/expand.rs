@@ -92,27 +92,26 @@ impl Analyzer<'_> {
 }
 
 fn package_script_name(tool: &str, args: &[Word]) -> Option<String> {
-    let texts: Vec<&str> = args.iter().map(|arg| arg.text.as_str()).collect();
+    let positionals: Vec<&str> = args
+        .iter()
+        .map(|arg| arg.text.as_str())
+        .take_while(|arg| *arg != "--")
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
     match tool {
-        "npm" | "pnpm" => {
-            let rest = texts
-                .strip_prefix(&["run"])
-                .or_else(|| texts.strip_prefix(&["run-script"]))?;
-            rest.first()
-                .filter(|name| !name.starts_with('-'))
-                .map(|name| (*name).to_string())
-        }
+        "npm" | "pnpm" => match positionals.first().copied()? {
+            "run" | "run-script" => positionals.get(1).map(|name| (*name).to_string()),
+            "test" | "t" | "tst" => Some("test".to_string()),
+            "start" => Some("start".to_string()),
+            "stop" => Some("stop".to_string()),
+            "restart" => Some("restart".to_string()),
+            _ => None,
+        },
         "yarn" => {
-            if texts.first() == Some(&"run") {
-                texts
-                    .get(1)
-                    .filter(|name| !name.starts_with('-'))
-                    .map(|name| (*name).to_string())
+            if positionals.first() == Some(&"run") {
+                positionals.get(1).map(|name| (*name).to_string())
             } else {
-                texts
-                    .first()
-                    .filter(|name| !name.starts_with('-'))
-                    .map(|name| (*name).to_string())
+                positionals.first().map(|name| (*name).to_string())
             }
         }
         _ => None,

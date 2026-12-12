@@ -92,12 +92,10 @@ impl Environment {
             }
             "await_expression" => children(node)
                 .first()
-                .map(|v| self.value(*v, source))
-                .unwrap_or(Value::Unknown),
+                .map_or(Value::Unknown, |v| self.value(*v, source)),
             "reference_expression" => node
                 .child_by_field_name("value")
-                .map(|value| self.value(value, source))
-                .unwrap_or(Value::Unknown),
+                .map_or(Value::Unknown, |value| self.value(value, source)),
             "binary_operator" | "binary_expression"
                 if field_text(node, "operator", source) == Some("+") =>
             {
@@ -118,8 +116,7 @@ impl Environment {
             }
             _ => self
                 .callee(node, source)
-                .map(Value::Callable)
-                .unwrap_or(Value::Unknown),
+                .map_or(Value::Unknown, Value::Callable),
         }
     }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.17
+
+- Preserve multi-window live sessions while clearing history on window reload, pass `DISTILL_SERVICE_OWNER_PID` to prevent orphaned services on crash, and only stop the shared service when the last window closes.
+- Keep the 60-second in-memory AI speed cache while removing the global 5-second failure cooldown and retaining completed verdicts for the full active session.
+- Preserve CLI-configured `--debug-log` flags across VS Code reloads (CLI-only logging, no extension UI toggle) and expand secret redaction parity.
+- Bundle updated CLI/service 0.5.14 with direct Antigravity CLI (`agy`) integration, pure-Rust hook setup, fail-closed advisory errors, and shell/npm/sandbox security fixes.
+
 ## 0.5.16
 
 - Make macOS critical-command alerts compact, with native system typography, a short reason, and **Don't Allow** / **Allow Once** buttons.

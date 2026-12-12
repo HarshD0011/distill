@@ -49,20 +49,19 @@ pub fn run(input: Option<&Path>, editor: bool) -> Result<Value, String> {
             .into_iter()
             .filter_map(|token| match token {
                 distill_parse::Token::Word(word) => Some(word),
-                _ => None,
+                distill_parse::Token::Op(_) => None,
             })
             .collect::<Vec<_>>();
         let name = words
             .iter()
             .find(|word| !distill_parse::is_assignment(word))
-            .map(|word| {
+            .map_or("<unknown>", |word| {
                 if word.dynamic {
                     "<dynamic>"
                 } else {
                     word.text.rsplit('/').next().unwrap_or("")
                 }
-            })
-            .unwrap_or("<unknown>");
+            });
         *commands.entry(name.to_string()).or_insert(0usize) += 1;
         for word in &words {
             if word.text.starts_with('-') && word.text.len() < 80 {

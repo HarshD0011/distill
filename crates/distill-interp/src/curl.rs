@@ -78,8 +78,7 @@ impl Analyzer<'_> {
     fn curl_long(&mut self, text: &str, args: &[Word], index: &mut usize, modifier: &mut bool) {
         let (name, inline) = text[2..]
             .split_once('=')
-            .map(|(name, value)| (name, Some(value)))
-            .unwrap_or((&text[2..], None));
+            .map_or((&text[2..], None), |(name, value)| (name, Some(value)));
         let takes_value = CURL_VALUE_OPTIONS.contains(&name);
         let value = if let Some(value) = inline {
             *index += 1;
@@ -147,7 +146,7 @@ impl Analyzer<'_> {
                 'd' => self.curl_upload(value.as_deref()),
                 'F' => self.curl_form(value.as_deref()),
                 'T' => {
-                    self.curl_upload(value.as_deref().map(|value| format!("@{value}")).as_deref())
+                    self.curl_upload(value.as_deref().map(|value| format!("@{value}")).as_deref());
                 }
                 'o' | 'O' | 'D' | 'c' => self.curl_output(value.as_deref()),
                 'X' => self.curl_method(value.as_deref()),
@@ -223,7 +222,7 @@ impl Analyzer<'_> {
                 "Sends commands to an FTP or SFTP server",
             ),
             "engine" => {
-                self.unresolved_program("Curl may load a selected cryptographic engine or plugin")
+                self.unresolved_program("Curl may load a selected cryptographic engine or plugin");
             }
             "remote-header-name" | "remote-name-all" => {
                 self.curl_output(None);
@@ -231,8 +230,8 @@ impl Analyzer<'_> {
             }
             "insecure" => *modifier = true,
             "head" | "silent" | "show-error" | "fail" | "verbose" | "location" | "get"
-            | "http1.1" | "http2" | "ipv4" | "ipv6" | "disable" => {}
-            "help" | "version" | "manual" => {}
+            | "http1.1" | "http2" | "ipv4" | "ipv6" | "disable" | "help" | "version" | "manual" => {
+            }
             _ if CURL_KNOWN.contains(&name) => {}
             _ => {
                 self.context_partial = true;

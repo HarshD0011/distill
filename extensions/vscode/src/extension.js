@@ -70,7 +70,6 @@ function activate(context) {
       if (storagePath) maintainInstallations({ storagePath, binary: runtime.binary, roots: roots() });
       const setups = await configureUserHooks({
         binary: runtime.binary, extensionPath: context.extensionPath, roots: roots(), force,
-        debugLog: '',
         isDirty: file => vscode.workspace.textDocuments.some(document => document.uri.fsPath === file && document.isDirty),
         approve: async services => {
           const names = services.map(service => service.name).join(' and ');
@@ -94,7 +93,11 @@ function activate(context) {
       catch (error) { router = { enabled: false }; settingsError = error; }
       try {
         if (disposed) throw new Error('Distill is inactive.');
-        routerState = await syncRouter({ binary: runtime.binary, hosts: setups.map(setup => setup.host), router, env: credentials.environment(router), credential: router.enabled ? await credentials.handoff(router) : undefined, restart: restartRouter });
+        const routerHosts = [...setups.map(setup => setup.host)];
+        if (!routerHosts.includes('antigravity') && require('node:fs').existsSync(require('node:path').join(require('node:os').homedir(), '.config', 'distill', 'hook-policy-v3-antigravity.toml'))) {
+          routerHosts.push('antigravity');
+        }
+        routerState = await syncRouter({ binary: runtime.binary, hosts: routerHosts, router, env: { ...credentials.environment(router), DISTILL_SERVICE_OWNER_PID: String(process.pid) }, credential: router.enabled ? await credentials.handoff(router) : undefined, restart: restartRouter });
         restartRouter = false;
         if (settingsError) void vscode.window.showErrorMessage(`Distill LLM router disabled: ${settingsError.message}`);
       } catch (error) {
@@ -289,7 +292,7 @@ function activate(context) {
     try {
       const runtime = await prepare();
       const router = readRouterSettings(vscode.workspace.getConfiguration('distill'));
-      const response = JSON.parse((await runWithInput(runtime.binary, ['service', action, ...(action === 'start' ? ['--credential-stdin'] : [])], { env: credentials.environment(router), ...(action === 'start' ? { input: JSON.stringify(await credentials.handoff(router)) } : {}), timeout: 6000, maxBuffer: 65536 })).stdout);
+      const response = JSON.parse((await runWithInput(runtime.binary, ['service', action, ...(action === 'start' ? ['--credential-stdin'] : [])], { env: { ...credentials.environment(router), DISTILL_SERVICE_OWNER_PID: String(process.pid) }, ...(action === 'start' ? { input: JSON.stringify(await credentials.handoff(router)) } : {}), timeout: 6000, maxBuffer: 65536 })).stdout);
       if (routerState) routerState = { ...routerState, running: action === 'start' };
       void view?.webview.postMessage({ type: 'router-state', router: publicRouterState() });
       void vscode.window.showInformationMessage(action === 'start' ? `Distill optional service started. Model judge: ${response.judge_enabled ? 'on' : 'off'}. Traces remain temporary.` : 'Distill optional service stopped.');
@@ -316,11 +319,15 @@ function activate(context) {
   cleanup = async () => {
     stopTimers();
     await setupQueue.catch(() => {});
+    let remainingClients = 0;
     try {
-      if (endpointPromise) await rpc(await endpointPromise, { action: 'release', clientId });
+      if (endpointPromise) {
+        const released = await rpc(await endpointPromise, { action: 'release', clientId });
+        if (Number.isInteger(released?.activeClients)) remainingClients = released.activeClients;
+      }
     } catch {}
     try {
-      if (runtimePromise) await execFile((await runtimePromise).binary, ['service', 'stop'], { timeout: 2000, maxBuffer: 65536 });
+      if (runtimePromise && remainingClients === 0) await execFile((await runtimePromise).binary, ['service', 'stop'], { timeout: 2000, maxBuffer: 65536 });
     } catch {}
     for (const release of releaseBinaries.values()) {
       try { release(); } catch {}

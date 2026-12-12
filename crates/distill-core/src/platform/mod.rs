@@ -18,6 +18,7 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[must_use]
 pub fn config_directory() -> Option<PathBuf> {
     #[cfg(windows)]
     return windows::data_directory().map(|path| path.join("config"));
@@ -25,6 +26,7 @@ pub fn config_directory() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".config/distill"))
 }
 
+#[must_use]
 pub fn state_directory() -> Option<PathBuf> {
     #[cfg(windows)]
     return windows::data_directory().map(|path| path.join("state"));
@@ -32,6 +34,7 @@ pub fn state_directory() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".local/state/distill"))
 }
 
+#[must_use]
 pub fn service_directory() -> Option<PathBuf> {
     #[cfg(windows)]
     return windows::data_directory().map(|path| path.join("service"));
@@ -40,6 +43,9 @@ pub fn service_directory() -> Option<PathBuf> {
 }
 
 /// Fill from the OS CSPRNG. Never fall back to timestamps or process IDs.
+///
+/// # Errors
+/// Returns an error if the operating system CSPRNG fails.
 pub fn random_bytes(bytes: &mut [u8]) -> Result<(), String> {
     getrandom::fill(bytes).map_err(|error| format!("OS randomness unavailable: {error}"))
 }
@@ -52,6 +58,10 @@ pub enum PrivateFileMode {
     CreateNew,
 }
 
+/// Create or validate a private user-owned directory.
+///
+/// # Errors
+/// Returns an error if creation fails or permissions/ownership are not private.
 pub fn private_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -75,6 +85,9 @@ pub fn private_directory(path: &Path) -> Result<(), String> {
 }
 
 /// Inspect an existing directory without creating or changing it.
+///
+/// # Errors
+/// Returns an error if the directory does not exist, is a symlink, or is not private.
 pub fn validate_private_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -100,6 +113,10 @@ pub fn validate_private_directory(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Open a private regular file without following symlinks.
+///
+/// # Errors
+/// Returns an error if opening fails or the file is not private.
 pub fn open_private(path: &Path, mode: PrivateFileMode) -> Result<File, String> {
     #[cfg(unix)]
     {
@@ -132,6 +149,10 @@ pub fn open_private(path: &Path, mode: PrivateFileMode) -> Result<File, String> 
     }
 }
 
+/// Validate that an open file handle refers to a private regular file.
+///
+/// # Errors
+/// Returns an error if the handle is not a regular file or is accessible to other users.
 pub fn validate_private_file(file: &File) -> Result<(), String> {
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() {
@@ -155,8 +176,11 @@ pub fn validate_private_file(file: &File) -> Result<(), String> {
     }
 }
 
-/// std uses flock on Unix and LockFileEx on Windows. Read a locked file using
+/// std uses flock on Unix and `LockFileEx` on Windows. Read a locked file using
 /// this same handle: Windows byte-range locks also apply to other read handles.
+///
+/// # Errors
+/// Returns an error if the lock cannot be acquired within `timeout`.
 pub fn lock_exclusive(file: &File, timeout: Duration) -> Result<(), String> {
     let started = Instant::now();
     loop {

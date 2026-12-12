@@ -21,6 +21,7 @@ pub struct CoverageGap {
     pub message: String,
 }
 impl CoverageGap {
+    #[must_use]
     pub fn from_reason(reason: &str) -> Self {
         let lower = reason.to_ascii_lowercase();
         let code = if lower.contains("metadata is missing") {

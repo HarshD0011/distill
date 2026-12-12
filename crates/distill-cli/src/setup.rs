@@ -19,6 +19,7 @@ pub fn load_config(host: &str, explicit: Option<&Path>) -> Result<Config, String
         return Config::load(explicit);
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
+    let mut loaded = None;
     for stored in [
         policy_path(&home, host),
         home.join(format!(".config/distill/hook-policy-v2-{host}.toml")),
@@ -29,15 +30,39 @@ pub fn load_config(host: &str, explicit: Option<&Path>) -> Result<Config, String
                 toml::from_str(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             config.validate()?;
-            return Ok(config);
+            loaded = Some(config);
+            break;
         }
     }
-    Config::load(None)
+    let mut config = match loaded {
+        Some(cfg) => cfg,
+        None => Config::load(None)?,
+    };
+    // If this host does not have an enabled judge route yet, inherit an enabled
+    // Decisions / model router configured for any sibling agent (e.g. via VS Code UI).
+    if !config.judge.enabled {
+        for sibling in ["codex", "antigravity", "claude"] {
+            if sibling == host {
+                continue;
+            }
+            let sibling_path = policy_path(&home, sibling);
+            if let Ok(Some(bytes)) = read_user_file(&sibling_path)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+                && let Ok(sibling_cfg) = toml::from_str::<Config>(text)
+                && sibling_cfg.validate().is_ok()
+                && sibling_cfg.judge.enabled
+            {
+                config.judge = sibling_cfg.judge;
+                break;
+            }
+        }
+    }
+    Ok(config)
 }
 
 pub fn configure_router(
     host: &str,
-    judge: distill_core::JudgeConfig,
+    judge: &distill_core::JudgeConfig,
     memory_only: bool,
 ) -> Result<Value, String> {
     if cfg!(windows) {
@@ -48,7 +73,7 @@ pub fn configure_router(
     let original = read_user_file(&path)?;
     let mut config = load_config(host, None)?;
     let before = toml::to_string(&config).map_err(|e| e.to_string())?;
-    config.judge = judge;
+    config.judge = judge.clone();
     if memory_only {
         config.service.history_enabled = false;
         config.history.enabled = false;
@@ -64,10 +89,97 @@ pub fn configure_router(
         }
         atomic_private(&path, updated.as_bytes())?;
     }
+    // Propagate the same router configuration to any other installed agent policy
+    // files so Codex, Antigravity, and Claude share the same Decisions / model API.
+    for sibling in ["codex", "antigravity", "claude"] {
+        if sibling == host {
+            continue;
+        }
+        let sibling_path = policy_path(&home, sibling);
+        if let Ok(Some(bytes)) = read_user_file(&sibling_path)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(mut sibling_cfg) = toml::from_str::<Config>(text)
+        {
+            sibling_cfg.judge = judge.clone();
+            if memory_only {
+                sibling_cfg.service.history_enabled = false;
+                sibling_cfg.history.enabled = false;
+                sibling_cfg.ledger.enabled = false;
+            }
+            if sibling_cfg.validate().is_ok()
+                && let Ok(serialized) = toml::to_string(&sibling_cfg)
+                && serialized.as_bytes() != bytes.as_slice()
+            {
+                let _ = atomic_private(&sibling_path, serialized.as_bytes());
+            }
+        }
+    }
     Ok(
         json!({"policy_path":path,"policy_digest":config.digest(),"changed":changed,"history_enabled":config.service.history_enabled,"router":config.judge}),
     )
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupScope {
+    Global,
+    Workspace,
+    Plugin,
+}
+
+#[cfg(unix)]
+fn verify_trusted_binary(binary: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { libc::geteuid() };
+    let meta = fs::symlink_metadata(binary).map_err(|e| e.to_string())?;
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || (meta.uid() != uid && meta.uid() != 0)
+        || meta.mode() & 0o022 != 0
+    {
+        return Err(
+            "Distill executable must be a regular file owned by you/root and not group/world-writable"
+                .into(),
+        );
+    }
+    if let Some(parent) = binary.parent() {
+        let pmeta = fs::metadata(parent).map_err(|e| e.to_string())?;
+        if (pmeta.uid() != uid && pmeta.uid() != 0) || pmeta.mode() & 0o022 != 0 {
+            return Err(
+                "Distill executable directory must be owned by you/root and not group/world-writable"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_trusted_binary(_binary: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn detect_installed_hosts() -> Vec<&'static str> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return vec!["antigravity", "codex"];
+    };
+    let mut hosts = Vec::new();
+    if home.join(".gemini/config").exists() || home.join(".gemini/antigravity-cli").exists() {
+        hosts.push("antigravity");
+    }
+    let codex_dir =
+        std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
+    if codex_dir.exists() {
+        hosts.push("codex");
+    }
+    if home.join(".claude").exists() {
+        hosts.push("claude");
+    }
+    if hosts.is_empty() {
+        hosts.push("antigravity");
+    }
+    hosts
+}
+
+#[allow(dead_code)]
 pub fn configure(
     host: &str,
     config: &Config,
@@ -77,6 +189,29 @@ pub fn configure(
     node_runtime: Option<&Path>,
     debug_log: Option<&Path>,
 ) -> Result<Value, String> {
+    configure_with_scope(
+        host,
+        config,
+        roots,
+        check,
+        labels,
+        node_runtime,
+        debug_log,
+        SetupScope::Global,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn configure_with_scope(
+    host: &str,
+    config: &Config,
+    roots: &[PathBuf],
+    check: bool,
+    labels: bool,
+    node_runtime: Option<&Path>,
+    debug_log: Option<&Path>,
+    scope: SetupScope,
+) -> Result<Value, String> {
     if cfg!(windows) {
         return Err("Native Windows hook setup is not implemented".into());
     }
@@ -84,10 +219,31 @@ pub fn configure(
         return Err("Hook debug log path must be absolute".into());
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
+    let binary = fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    verify_trusted_binary(&binary)?;
+    let digest = sha256(&fs::read(&binary).map_err(|e| e.to_string())?);
+    let state = home.join(".config/distill");
+    let policy = policy_path(&home, host);
+    let mut pinned_config = config.clone();
+    pinned_config.security.label_key_path = key_path(config);
+
+    if host == "antigravity" {
+        return configure_antigravity(
+            &home,
+            &state,
+            &binary,
+            &digest,
+            &policy,
+            &pinned_config,
+            roots,
+            check,
+            debug_log,
+            scope,
+        );
+    }
     let directory = if host == "codex" {
-        std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"))
+        std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from)
     } else {
         home.join(".claude")
     };
@@ -104,11 +260,9 @@ pub fn configure(
         Some(bytes) => serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
         None => json!({}),
     };
-    let binary = fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let digest = sha256(&fs::read(&binary).map_err(|e| e.to_string())?);
-    let state = home.join(".config/distill");
-    let (launcher, launcher_source, launcher_command) = if let Some(runtime) = node_runtime {
+    let (launcher_file, launcher_source, use_direct_rust, launcher_command) = if let Some(runtime) =
+        node_runtime
+    {
         if !runtime.is_absolute() {
             return Err("Node runtime must be an absolute executable path".into());
         }
@@ -122,15 +276,15 @@ pub fn configure(
             quote(&runtime),
             quote(&launcher)
         );
-        (launcher, NODE_LAUNCHER, command)
+        (Some(launcher), Some(NODE_LAUNCHER), false, command)
     } else {
-        let launcher = state.join("hook-launcher.py");
-        let command = format!("/usr/bin/python3 -I {}", quote(&launcher));
-        (launcher, LAUNCHER, command)
+        // Pure-Rust direct invocation: strips unsafe loader/watchdog env vars without requiring Python.
+        let command = format!(
+            "/usr/bin/env -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH -u DISTILL_ANALYSIS_WORKER -u DISTILL_WATCHDOG_MS {}",
+            quote(&binary)
+        );
+        (None, None, true, command)
     };
-    let policy = policy_path(&home, host);
-    let mut pinned_config = config.clone();
-    pinned_config.security.label_key_path = key_path(config);
     let events = if host == "codex" {
         vec!["PreToolUse", "PermissionRequest", "PostToolUse"]
     } else {
@@ -158,7 +312,7 @@ pub fn configure(
             config.agents.claude.mode
         } {
             distill_core::AgentMode::Strict => "strict",
-            _ => "advisory",
+            distill_core::AgentMode::Advisory => "advisory",
         };
         let mut preserve_labels = false;
         for group in groups.iter_mut() {
@@ -194,12 +348,19 @@ pub fn configure(
         let debug = debug_log
             .map(|path| format!(" --debug-log {}", quote(path)))
             .unwrap_or_default();
-        let command = format!(
-            "{launcher_command} --binary {} --sha256 {} hook {host} --config {} --mode {mode}{label}{debug}",
-            quote(&binary),
-            digest,
-            quote(&policy)
-        );
+        let command = if use_direct_rust {
+            format!(
+                "{launcher_command} hook {host} --config {} --mode {mode}{label}{debug}",
+                quote(&policy)
+            )
+        } else {
+            format!(
+                "{launcher_command} --binary {} --sha256 {} hook {host} --config {} --mode {mode}{label}{debug}",
+                quote(&binary),
+                digest,
+                quote(&policy)
+            )
+        };
         let timeout = if *event == "PostToolUse" || *event == "PostToolUseFailure" {
             10
         } else {
@@ -238,7 +399,9 @@ pub fn configure(
                     .ok_or("Key path unavailable")?,
             )?;
         }
-        atomic_private(&launcher, launcher_source.as_bytes())?;
+        if let (Some(launcher), Some(source)) = (&launcher_file, launcher_source) {
+            atomic_private(launcher, source.as_bytes())?;
+        }
         if read_user_file(&file)?.as_deref() != original_bytes.as_deref() {
             return Err(
                 "User hook configuration changed during setup; retry after reviewing it".into(),
@@ -263,6 +426,140 @@ pub fn configure(
         "service_name": if host == "codex" { "Distill for Codex" } else { "Distill for Claude Code" },
         "next_step": if host == "codex" { "Review and trust Distill for Codex in /hooks" } else { "Restart or resume Claude Code to load Distill for Claude Code" }}),
     )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn configure_antigravity(
+    home: &Path,
+    state: &Path,
+    binary: &Path,
+    digest: &str,
+    policy: &Path,
+    pinned_config: &Config,
+    roots: &[PathBuf],
+    check: bool,
+    debug_log: Option<&Path>,
+    scope: SetupScope,
+) -> Result<Value, String> {
+    let directory = match scope {
+        SetupScope::Global => home.join(".gemini/config"),
+        SetupScope::Plugin => home.join(".gemini/config/plugins/distill"),
+        SetupScope::Workspace => {
+            let root = roots
+                .first()
+                .cloned()
+                .or_else(|| std::env::current_dir().ok())
+                .ok_or("Workspace root unavailable for --scope workspace")?;
+            if !root.is_absolute() {
+                return Err("Workspace root must be absolute".into());
+            }
+            root.join(".agents")
+        }
+    };
+    if scope != SetupScope::Workspace
+        && (!directory.is_absolute() || roots.iter().any(|root| directory.starts_with(root)))
+    {
+        return Err("Hook installation requires a user directory outside the workspace".into());
+    }
+    let file = directory.join("hooks.json");
+    let original_bytes = read_user_file(&file)?;
+    let mut existing: Value = match &original_bytes {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
+        None => json!({}),
+    };
+    if !existing.is_object() {
+        return Err("Antigravity hooks.json must be a JSON object".into());
+    }
+    let mode = match pinned_config.agents.antigravity.mode {
+        distill_core::AgentMode::Strict => "strict",
+        distill_core::AgentMode::Advisory => "advisory",
+    };
+    let debug = debug_log
+        .map(|path| format!(" --debug-log {}", quote(path)))
+        .unwrap_or_default();
+    let base = format!(
+        "/usr/bin/env -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES -u DYLD_LIBRARY_PATH -u DISTILL_ANALYSIS_WORKER -u DISTILL_WATCHDOG_MS {}",
+        quote(binary)
+    );
+    let command = format!(
+        "{base} hook antigravity --config {} --mode {mode}{debug}",
+        quote(policy)
+    );
+    let stop_command = format!(
+        "{base} hook antigravity --config {} --mode {mode}{debug}",
+        quote(policy)
+    );
+    existing["distill"] = json!({
+        "enabled": true,
+        "PreToolUse": [
+            {
+                "matcher": "run_command",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": command,
+                        "timeout": 150
+                    }
+                ]
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": stop_command,
+                "timeout": 10
+            }
+        ]
+    });
+    if !check {
+        user_directory(&directory)?;
+        private_directory(state)?;
+        if read_user_file(&file)?.as_deref() != original_bytes.as_deref() {
+            return Err(
+                "Antigravity hooks.json changed during setup; retry after reviewing it".into(),
+            );
+        }
+        atomic_private(
+            policy,
+            toml::to_string(pinned_config)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )?;
+        atomic_private(
+            &file,
+            serde_json::to_string_pretty(&existing)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )?;
+        if scope == SetupScope::Plugin {
+            let plugin_manifest = directory.join("plugin.json");
+            let manifest = json!({
+                "name": "distill",
+                "repository": "https://github.com/harshdhiman/distill"
+            });
+            atomic_private(
+                &plugin_manifest,
+                serde_json::to_string_pretty(&manifest)
+                    .map_err(|e| e.to_string())?
+                    .as_bytes(),
+            )?;
+        }
+    }
+    Ok(json!({
+        "path": file,
+        "policy_path": policy,
+        "configuration": existing,
+        "binary": binary,
+        "binary_sha256": digest,
+        "changed": !check,
+        "scope": match scope {
+            SetupScope::Global => "global",
+            SetupScope::Workspace => "workspace",
+            SetupScope::Plugin => "plugin",
+        },
+        "service_name": "Distill for Antigravity CLI",
+        "next_step": "Restart Antigravity CLI (agy) to load the Distill PreToolUse and Stop hooks"
+    }))
 }
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
@@ -336,34 +633,8 @@ fn atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
     file.write_all(bytes)
-        .and_then(|_| file.sync_all())
+        .and_then(|()| file.sync_all())
         .map_err(|e| e.to_string())?;
     fs::rename(temporary, path).map_err(|e| e.to_string())
 }
-const LAUNCHER: &str = r#"import hashlib, os, stat, sys
-def deny(message):
-    import json
-    try: event = json.loads(sys.stdin.buffer.read(32 * 1024 * 1024 + 1)).get('hook_event_name', 'PreToolUse')
-    except (ValueError, AttributeError): event = 'PreToolUse'
-    if event == 'PermissionRequest':
-        details = {'hookEventName': event, 'decision': {'behavior': 'deny', 'message': message}}
-    else:
-        details = {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': message}
-    print(json.dumps({'systemMessage': message, 'hookSpecificOutput': details}))
-    raise SystemExit(2)
-if len(sys.argv) < 7 or sys.argv[1] != '--binary' or sys.argv[3] != '--sha256':
-    deny('Distill: invalid pinned launcher arguments')
-binary, expected = sys.argv[2], sys.argv[4]
-if not os.path.isabs(binary): deny('Distill: executable must be absolute')
-try:
-    fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as executable:
-        if not stat.S_ISREG(os.fstat(executable.fileno()).st_mode): deny('Distill: executable is not a regular file')
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: executable.read(65536), b''): digest.update(chunk)
-    if digest.hexdigest() != expected: deny('Distill: pinned executable changed; reinstall trusted user hooks')
-except OSError: deny('Distill: pinned executable unavailable')
-environment = {key: value for key, value in os.environ.items() if key not in {'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONHOME', 'DISTILL_ANALYSIS_WORKER', 'DISTILL_WATCHDOG_MS'}}
-os.execve(binary, [binary, *sys.argv[5:]], environment)
-"#;
 const NODE_LAUNCHER: &str = include_str!("../../../integrations/node/hook-launcher.js");

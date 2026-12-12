@@ -13,6 +13,7 @@ use std::{
 };
 
 mod approval;
+mod banner;
 mod coverage;
 mod gate;
 mod hook_debug;
@@ -25,11 +26,12 @@ mod watchdog;
 #[command(
     name = "distill",
     version = PRODUCT_VERSION,
-    about = "Pre-execution severity analysis for shell commands"
+    about = "Pre-execution severity analysis for shell commands",
+    before_help = banner::PLAIN
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -145,21 +147,25 @@ enum Commands {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Configure user-owned hooks with an absolute executable and SHA-256 pin.
+    /// Configure hooks with an absolute Rust executable (no Python required).
     Setup {
-        host: Host,
+        /// Target agent host (antigravity/agy, codex, claude). Omit to auto-detect installed hosts.
+        host: Option<Host>,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
         check: bool,
         #[arg(long)]
         labels: bool,
-        /// Append private hook metadata and verdicts to this absolute JSONL path.
+        /// CLI-only testing-phase diagnostic log path (absolute JSONL path).
         #[arg(long)]
         debug_log: Option<PathBuf>,
-        /// Use the editor's Node/Electron runtime for hooks, without requiring Python.
+        /// Use the editor's Node/Electron runtime for hooks (optional, for VS Code extension).
         #[arg(long)]
         node_runtime: Option<PathBuf>,
+        /// Installation scope for Antigravity CLI (global, workspace, or plugin).
+        #[arg(long, value_enum, default_value = "global")]
+        scope: ScopeArg,
         #[arg(long = "workspace-root")]
         workspace_roots: Vec<PathBuf>,
     },
@@ -237,7 +243,7 @@ enum Commands {
         /// Advisory emits severity data and leaves approval to the host; strict enforces policy.
         #[arg(long, value_enum)]
         mode: Option<HookMode>,
-        /// Add a severity comment to Codex advisory PreToolUse commands for approval display.
+        /// Add a severity comment to Codex advisory `PreToolUse` commands for approval display.
         #[arg(long)]
         label_command: bool,
         #[arg(long = "workspace-root")]
@@ -283,6 +289,35 @@ enum ConfigCmd {
 enum Host {
     Codex,
     Claude,
+    #[value(alias = "agy")]
+    Antigravity,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ScopeArg {
+    Global,
+    Workspace,
+    Plugin,
+}
+
+impl From<ScopeArg> for setup::SetupScope {
+    fn from(value: ScopeArg) -> Self {
+        match value {
+            ScopeArg::Global => Self::Global,
+            ScopeArg::Workspace => Self::Workspace,
+            ScopeArg::Plugin => Self::Plugin,
+        }
+    }
+}
+
+impl Host {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -305,6 +340,7 @@ impl From<Host> for Integration {
         match value {
             Host::Codex => Integration::Codex,
             Host::Claude => Integration::Claude,
+            Host::Antigravity => Integration::Antigravity,
         }
     }
 }
@@ -319,19 +355,21 @@ fn main() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        banner::print_welcome();
+        return Ok(());
+    };
+    match command {
         Commands::ConfigureRouter { host, memory_only } => {
             let input = read_bounded_stdin(16384)?;
             let judge = serde_json::from_str::<distill_core::JudgeConfig>(&input)
                 .map_err(|e| format!("Invalid router settings: {e}"))?;
             print_json(&setup::configure_router(
-                match host {
-                    Host::Codex => "codex",
-                    Host::Claude => "claude",
-                },
-                judge,
+                host.as_str(),
+                &judge,
                 memory_only,
             )?)?;
         }
@@ -365,7 +403,7 @@ fn run() -> Result<(), String> {
         } => {
             let result = service_commands::export_data(
                 config,
-                serde_json::json!({"root":root,"session_key":session_key,"limit":100000}),
+                serde_json::json!({"root":root,"session_key":session_key,"limit":100_000}),
             )?;
             match format.as_str() {
                 "json" => print_json(&result)?,
@@ -471,21 +509,39 @@ fn run() -> Result<(), String> {
             labels,
             debug_log,
             node_runtime,
+            scope,
             workspace_roots,
         } => {
-            let host = match host {
-                Host::Codex => "codex",
-                Host::Claude => "claude",
-            };
-            print_json(&setup::configure(
-                host,
-                &setup::load_config(host, config.as_deref())?,
-                &workspace_roots,
-                check,
-                labels,
-                node_runtime.as_deref(),
-                debug_log.as_deref(),
-            )?)?;
+            if let Some(host) = host {
+                let host = host.as_str();
+                print_json(&setup::configure_with_scope(
+                    host,
+                    &setup::load_config(host, config.as_deref())?,
+                    &workspace_roots,
+                    check,
+                    labels,
+                    node_runtime.as_deref(),
+                    debug_log.as_deref(),
+                    scope.into(),
+                )?)?;
+            } else {
+                let detected = setup::detect_installed_hosts();
+                let mut results = Vec::new();
+                for host in detected {
+                    let item = setup::configure_with_scope(
+                        host,
+                        &setup::load_config(host, config.as_deref())?,
+                        &workspace_roots,
+                        check,
+                        labels,
+                        node_runtime.as_deref(),
+                        debug_log.as_deref(),
+                        scope.into(),
+                    )?;
+                    results.push(item);
+                }
+                print_json(&serde_json::json!({"configured": results}))?;
+            }
         }
         Commands::Coverage { input, editor } => {
             print_json(&coverage::run(input.as_deref(), editor)?)?;
@@ -504,13 +560,7 @@ fn run() -> Result<(), String> {
             host,
             workspace_roots,
         } => {
-            print_json(&hook_sources::inspect(
-                match host {
-                    Host::Codex => "codex",
-                    Host::Claude => "claude",
-                },
-                &workspace_roots,
-            )?)?;
+            print_json(&hook_sources::inspect(host.as_str(), &workspace_roots)?)?;
         }
         Commands::Analyze {
             command,
@@ -588,6 +638,40 @@ fn run() -> Result<(), String> {
                     input = Ok(serde_json::to_string(&event).map_err(|e| e.to_string())?);
                 }
             }
+            if matches!(host, Host::Antigravity)
+                && let Ok(raw) = &input
+                && let Ok(event) = serde_json::from_str::<serde_json::Value>(raw)
+            {
+                match event["hookEventName"].as_str() {
+                    Some("SessionStart") => {
+                        print_json(&serde_json::json!({}))?;
+                        return Ok(());
+                    }
+                    Some("Stop") => {
+                        if let Ok(cfg) = load_config(config) {
+                            if let (Some(session), Some(cwd)) =
+                                (event["conversationId"].as_str(), event["cwd"].as_str())
+                            {
+                                let _ = distill_core::session::clear(
+                                    &cfg,
+                                    "antigravity",
+                                    session,
+                                    std::path::Path::new(cwd),
+                                );
+                            }
+                            let _ = distill_core::service_ipc::request(
+                                &cfg,
+                                "clear_session",
+                                serde_json::json!({}),
+                                std::time::Duration::from_millis(150),
+                            );
+                        }
+                        print_json(&serde_json::json!({}))?;
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
             if let Ok(input) = &input
                 && trace::is_completion(input)
             {
@@ -604,6 +688,7 @@ fn run() -> Result<(), String> {
                 match host {
                     Host::Codex => config.agents.codex.mode = mode.into(),
                     Host::Claude => config.agents.claude.mode = mode.into(),
+                    Host::Antigravity => config.agents.antigravity.mode = mode.into(),
                 }
             }
             let options = HookOptions { label_command };
@@ -677,6 +762,7 @@ fn run() -> Result<(), String> {
                 }))?;
                 return Ok(());
             }
+            println!("{}", banner::render());
             println!("distill {PRODUCT_VERSION}");
             println!("protocol {PROTOCOL_VERSION}");
             println!("mode: embedded static analyzer (daemon not required for local CLI testing)");
@@ -685,8 +771,7 @@ fn run() -> Result<(), String> {
             println!(
                 "config: {}",
                 default_config_path()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "defaults".into())
+                    .map_or_else(|| "defaults".into(), |p| p.display().to_string())
             );
             println!("policy_digest: {}", config.digest());
             for (host, mode, strict_behavior) in [
@@ -747,6 +832,7 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn load_config(path: Option<PathBuf>) -> Result<Config, String> {
     Config::load(path.as_deref())
 }

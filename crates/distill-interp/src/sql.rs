@@ -57,7 +57,7 @@ impl Analyzer<'_> {
         let grammar = dialect.grammar();
         let mut tokenizer = Tokenizer::new(grammar.as_ref(), source);
         let mut tokens = Vec::new();
-        let tokenized = tokenizer.tokenize_with_location_into_buf(&mut tokens);
+        let lex_result = tokenizer.tokenize_with_location_into_buf(&mut tokens);
         if tokens.len() > 4096 {
             self.stop_analysis("SQL token budget exhausted");
             return;
@@ -80,7 +80,7 @@ impl Analyzer<'_> {
         if !self.within_budget() {
             return;
         }
-        if tokenized.is_err() {
+        if lex_result.is_err() {
             self.unresolved_program("SQL tokenization is incomplete");
         }
         // Recover separate complete statements when a later statement is unsupported.
@@ -171,19 +171,17 @@ impl SqlEffects<'_, '_> {
     fn location(&self, node: &impl Spanned) -> Option<SourceLocation> {
         let span = node.span();
         (span.start.line > 0).then(|| {
-            let line = self
-                .source
-                .lines()
-                .nth(span.start.line as usize - 1)
-                .unwrap_or("");
+            let line_idx = usize::try_from(span.start.line).unwrap_or(1) - 1;
+            let col_idx = usize::try_from(span.start.column.saturating_sub(1)).unwrap_or(0);
+            let line = self.source.lines().nth(line_idx).unwrap_or("");
             let column = line
                 .char_indices()
-                .nth(span.start.column.saturating_sub(1) as usize)
+                .nth(col_idx)
                 .map_or(line.len(), |(i, _)| i)
                 + 1;
             SourceLocation {
                 file: self.origin.map(str::to_owned),
-                line: self.line + span.start.line as usize - 1,
+                line: self.line + line_idx,
                 column,
             }
         })
@@ -217,14 +215,15 @@ impl SqlEffects<'_, '_> {
                 if option.name.value.eq_ignore_ascii_case("analyze") {
                     enabled = match &option.arg {
                         None => true,
-                        Some(expr) => match eval::option_bool(expr, &self.analyzer.budget) {
-                            Some(value) => value,
-                            None => {
+                        Some(expr) => {
+                            if let Some(value) = eval::option_bool(expr, &self.analyzer.budget) {
+                                value
+                            } else {
                                 self.analyzer
                                     .unresolved_program("EXPLAIN execution option is unresolved");
                                 true
                             }
-                        },
+                        }
                     };
                 }
             }
@@ -328,7 +327,7 @@ impl Visitor for SqlEffects<'_, '_> {
                 }
             }
             Statement::AlterTable(_) | Statement::Revoke(_) => {
-                self.database(Action::SchemaModify, Scope::Unresolved, None, statement)
+                self.database(Action::SchemaModify, Scope::Unresolved, None, statement);
             }
             Statement::Query(_) | Statement::Explain { .. } => {}
             Statement::Call(_) | Statement::Execute { .. } => self

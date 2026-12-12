@@ -58,7 +58,7 @@ impl Analyzer<'_> {
                             "Container build references credential-like source paths",
                         ),
                         "SHELL" | "ONBUILD" => {
-                            self.unknown("Container shell or deferred instruction is unresolved")
+                            self.unknown("Container shell or deferred instruction is unresolved");
                         }
                         _ => {}
                     }
@@ -100,7 +100,7 @@ impl Analyzer<'_> {
                         } else {
                             script = run.into();
                         }
-                        if script.contains("${{") || script.contains("&") {
+                        if script.contains("${{") || script.contains('&') {
                             self.unknown(
                                 "CI interpolation or YAML semantics can change the recipe",
                             );

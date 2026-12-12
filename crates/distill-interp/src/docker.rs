@@ -350,7 +350,12 @@ impl Analyzer<'_> {
         if !readonly {
             self.write_destination(&target, true);
         }
-        if source.ends_with(".sock") || source == "/" || source.starts_with("/dev/") {
+        if std::path::Path::new(source)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sock"))
+            || source == "/"
+            || source.starts_with("/dev/")
+        {
             self.finding(
                 Severity::Critical,
                 EffectKind::Privilege,

@@ -145,9 +145,9 @@ fn visit(
         | "assignment_statement"
         | "augmented_assignment"
         | "augmented_assignment_expression"
-        | "compound_assignment_expr" => Some(("left", "right")),
+        | "compound_assignment_expr"
+        | "short_var_declaration" => Some(("left", "right")),
         "variable_declarator" | "var_spec" => Some(("name", "value")),
-        "short_var_declaration" => Some(("left", "right")),
         "let_declaration" => Some(("pattern", "value")),
         "init_declarator" => Some(("declarator", "value")),
         _ => None,
@@ -157,7 +157,7 @@ fn visit(
     {
         let value = node
             .child_by_field_name(right)
-            .map(|value| {
+            .map_or(Value::Unknown, |value| {
                 let value = if value.kind() == "expression_list" && children(value).len() == 1 {
                     children(value)[0]
                 } else {
@@ -171,8 +171,7 @@ fn visit(
                 } else {
                     env.value(value, source)
                 }
-            })
-            .unwrap_or(Value::Unknown);
+            });
         for child in children(node) {
             visit(language, child, source, env, result);
         }
@@ -396,9 +395,7 @@ fn python_import(node: Node<'_>, source: &str, env: &mut Environment) {
         } else {
             continue;
         };
-        let canonical = module
-            .map(|module| format!("{module}.{name}"))
-            .unwrap_or_else(|| name.to_owned());
+        let canonical = module.map_or_else(|| name.to_owned(), |module| format!("{module}.{name}"));
         env.set(alias, Value::Callable(canonical));
     }
 }
@@ -531,19 +528,29 @@ fn model(
         | "os.ReadFile"
         | "ioutil.ReadFile"
         | "std::fs::read"
-        | "std::fs::read_to_string" => (EffectKind::FileRead, false),
-        "pathlib.Path.read_text" | "pathlib.Path.read_bytes" => (EffectKind::FileRead, false),
+        | "std::fs::read_to_string"
+        | "pathlib.Path.read_text"
+        | "pathlib.Path.read_bytes" => (EffectKind::FileRead, false),
         "pathlib.Path.write_text"
         | "pathlib.Path.write_bytes"
         | "pathlib.Path.touch"
-        | "pathlib.Path.mkdir" => (EffectKind::FileWrite, false),
-        "pathlib.Path.unlink" | "pathlib.Path.rmdir" => (EffectKind::FileDelete, false),
-        "shutil.copy" | "shutil.copy2" | "shutil.copyfile" | "shutil.copytree" | "shutil.move"
-        | "os.rename" | "os.replace" => (EffectKind::FileWrite, false),
-        "os.chmod" | "os.chown" | "pathlib.Path.chmod" => (EffectKind::PermissionChange, false),
-        "fs.writeFile" | "fs.writeFileSync" | "fs.appendFileSync" | "os.WriteFile"
+        | "pathlib.Path.mkdir"
+        | "shutil.copy"
+        | "shutil.copy2"
+        | "shutil.copyfile"
+        | "shutil.copytree"
+        | "shutil.move"
+        | "os.rename"
+        | "os.replace"
+        | "fs.writeFile"
+        | "fs.writeFileSync"
+        | "fs.appendFileSync"
+        | "os.WriteFile"
         | "std::fs::write" => (EffectKind::FileWrite, false),
-        "os.remove"
+        "os.chmod" | "os.chown" | "pathlib.Path.chmod" => (EffectKind::PermissionChange, false),
+        "pathlib.Path.unlink"
+        | "pathlib.Path.rmdir"
+        | "os.remove"
         | "os.unlink"
         | "fs.unlink"
         | "fs.unlinkSync"

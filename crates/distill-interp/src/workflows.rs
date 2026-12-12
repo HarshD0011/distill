@@ -236,7 +236,9 @@ impl Analyzer<'_> {
             }
             if runner == "unittest"
                 && !target.text.contains('/')
-                && !target.text.ends_with(".py")
+                && !std::path::Path::new(&target.text)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
                 && target.text != "."
             {
                 let components: Vec<_> = target.text.split('.').collect();

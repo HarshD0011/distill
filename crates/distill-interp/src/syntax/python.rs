@@ -17,7 +17,7 @@ fn string_literal(node: Node<'_>, source: &str) -> Option<String> {
     if !matches!(prefix.as_str(), "" | "u" | "r" | "b" | "br" | "rb") {
         return None;
     }
-    let mark = &raw[start..start + 1];
+    let mark = &raw[start..=start];
     let delimiter = if raw[start..].starts_with(&mark.repeat(3)) {
         mark.repeat(3)
     } else {
@@ -283,8 +283,7 @@ impl<'a> Walker<'a> {
                 return Some(
                     children(node)
                         .first()
-                        .map(|n| self.expression(*n, env))
-                        .unwrap_or(Value::Data(None)),
+                        .map_or(Value::Data(None), |n| self.expression(*n, env)),
                 );
             }
             "function_definition" => {
@@ -428,13 +427,16 @@ impl<'a> Walker<'a> {
                 continue;
             };
             let imported = module.unwrap_or(name);
-            let canonical = module.map(|m| format!("{m}.{name}")).unwrap_or_else(|| {
-                if child.kind() == "aliased_import" {
-                    name.into()
-                } else {
-                    name.split('.').next().unwrap_or(name).into()
-                }
-            });
+            let canonical = module.map_or_else(
+                || {
+                    if child.kind() == "aliased_import" {
+                        name.into()
+                    } else {
+                        name.split('.').next().unwrap_or(name).into()
+                    }
+                },
+                |m| format!("{m}.{name}"),
+            );
             let approved = matches!(
                 imported,
                 "json"
@@ -541,8 +543,7 @@ impl<'a> Walker<'a> {
             }
             "parenthesized_expression" => children(node)
                 .first()
-                .map(|n| self.expression(*n, env))
-                .unwrap_or(Value::Data(None)),
+                .map_or(Value::Data(None), |n| self.expression(*n, env)),
             "binary_operator" => {
                 let (Some(a), Some(b)) = (
                     node.child_by_field_name("left"),
@@ -658,8 +659,7 @@ impl<'a> Walker<'a> {
                     let value = if clause.kind() == "if_clause" {
                         children(clause)
                             .first()
-                            .map(|n| self.expression(*n, &mut local))
-                            .unwrap_or(Value::Unknown)
+                            .map_or(Value::Unknown, |n| self.expression(*n, &mut local))
                     } else {
                         self.expression(clause, &mut local)
                     };
@@ -689,8 +689,7 @@ impl<'a> Walker<'a> {
             } else if function.kind() == "attribute" {
                 let object = function
                     .child_by_field_name("object")
-                    .map(|n| self.expression(n, env))
-                    .unwrap_or(Value::Unknown);
+                    .map_or(Value::Unknown, |n| self.expression(n, env));
                 let name = field_text(function, "attribute", self.source).unwrap_or_default();
                 match object {
                     Value::Module(m) => (format!("{m}.{name}"), None),
@@ -936,11 +935,14 @@ impl<'a> Walker<'a> {
                 && supported_values
                 && let Some(Value::Sequence(argv)) = command
             {
-                let argv: Option<Vec<_>> = argv.iter().map(Value::string).collect();
-                if let Some(argv) = argv
-                    && !argv.is_empty()
+                let command_argv: Option<Vec<_>> = argv.iter().map(Value::string).collect();
+                if let Some(command_argv) = command_argv
+                    && !command_argv.is_empty()
                 {
-                    self.result.commands.push(Command { argv, shell: false });
+                    self.result.commands.push(Command {
+                        argv: command_argv,
+                        shell: false,
+                    });
                     return Value::Process;
                 }
             }

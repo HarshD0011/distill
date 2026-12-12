@@ -115,9 +115,17 @@ impl Analyzer<'_> {
                 file.text = path.into();
                 self.read_destination(&file);
                 self.unknown("Compiler response-file arguments are unresolved");
-            } else if arg.text.ends_with(".rs") && rust {
+            } else if std::path::Path::new(&arg.text)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+                && rust
+            {
                 self.inspect_file(Language::Rust, arg);
-            } else if arg.text.ends_with(".c") && !rust {
+            } else if std::path::Path::new(&arg.text)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("c"))
+                && !rust
+            {
                 self.inspect_file(Language::C, arg);
             } else if [".cpp", ".cc", ".cxx"]
                 .iter()
@@ -225,7 +233,10 @@ impl Analyzer<'_> {
                     self.package_change("go", &args[1..], false);
                 }
                 for source in &opts.operands {
-                    if source.text.ends_with(".go") {
+                    if std::path::Path::new(&source.text)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("go"))
+                    {
                         self.inspect_file(Language::Go, source);
                     }
                 }
@@ -695,7 +706,11 @@ impl Analyzer<'_> {
                     "Java build tools execute project plugins and build lifecycle code",
                 );
             }
-            for file in args.iter().filter(|a| a.text.ends_with(".java")) {
+            for file in args.iter().filter(|a| {
+                std::path::Path::new(&a.text)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("java"))
+            }) {
                 self.inspect_file(Language::Java, file);
             }
             return;
@@ -763,7 +778,10 @@ impl Analyzer<'_> {
             self.write_destination(target, true);
         }
         for source in &opts.operands {
-            if source.text.ends_with(".java") {
+            if std::path::Path::new(&source.text)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("java"))
+            {
                 self.inspect_file(Language::Java, source);
                 if !opts.has(&["-d"])
                     && let Some(path) = self

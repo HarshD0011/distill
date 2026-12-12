@@ -1,0 +1,24 @@
+{
+  "distill": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "distill hook antigravity --mode strict",
+            "timeout": 150
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "distill hook antigravity --mode strict",
+        "timeout": 10
+      }
+    ]
+  }
+}

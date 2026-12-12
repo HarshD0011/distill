@@ -45,15 +45,16 @@ pub fn review_prompt_version(config: &JudgeConfig) -> &'static str {
 }
 
 fn severity_system() -> String {
+    use std::fmt::Write;
     let mut prompt = REVIEW_SYSTEM.to_owned();
     for (value, description) in DECISION_CHOICES {
-        prompt.push_str(&format!("\n{value}: {description}"));
+        let _ = write!(prompt, "\n{value}: {description}");
     }
     prompt.push_str("\nEach JSON array item is one review. Reply only with one lowercase label per item, in input order, separated by ';'. No placeholders, explanations, numbering or extra text.");
     prompt
 }
 
-pub fn transport_error(error: reqwest::Error) -> &'static str {
+pub fn transport_error(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "Model request deadline exceeded"
     } else if error.is_connect() {
@@ -96,7 +97,7 @@ pub fn endpoint(config: &JudgeConfig) -> Result<Url, String> {
             return Err("Gemini requires a model ID, optionally prefixed with models/".into());
         }
         url.path_segments_mut()
-            .map_err(|_| "Invalid Gemini API base")?
+            .map_err(|()| "Invalid Gemini API base")?
             .pop_if_empty()
             .push("models")
             .push(&format!("{model}:generateContent"));
@@ -371,7 +372,7 @@ pub fn response_text(provider: JudgeProvider, response: &Value) -> Result<String
             for block in blocks {
                 match block["type"].as_str() {
                     Some("text") => {
-                        text.push_str(block["text"].as_str().ok_or("Invalid Claude text block")?)
+                        text.push_str(block["text"].as_str().ok_or("Invalid Claude text block")?);
                     }
                     Some("thinking" | "redacted_thinking") => {}
                     _ => return Err("Unexpected Claude output block".into()),

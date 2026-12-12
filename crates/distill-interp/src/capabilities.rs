@@ -57,13 +57,15 @@ impl Analyzer<'_> {
             let file = args
                 .windows(2)
                 .find(|pair| matches!(pair[0].text.as_str(), "-f" | "--file"))
-                .map(|pair| pair[1].clone())
-                .unwrap_or(Word {
-                    text: "Dockerfile".into(),
-                    dynamic: false,
-                    tilde_expansion: false,
-                    substitutions: vec![],
-                });
+                .map_or(
+                    Word {
+                        text: "Dockerfile".into(),
+                        dynamic: false,
+                        tilde_expansion: false,
+                        substitutions: vec![],
+                    },
+                    |pair| pair[1].clone(),
+                );
             self.artifact_file("dockerfile", &file, depth);
             return true;
         }

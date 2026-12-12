@@ -359,11 +359,8 @@ impl Analyzer<'_> {
             return false;
         };
         let stdin_code = match name {
-            "sh" | "bash" | "zsh" => {
-                args.is_empty()
-                    || args
-                        .iter()
-                        .all(|arg| matches!(arg.text.as_str(), "-s" | "--"))
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "mksh" | "fish" => {
+                shell_reads_stdin(args)
             }
             name if crate::is_python(name) => crate::python_cli::stdin(args),
             _ => false,
@@ -376,7 +373,9 @@ impl Analyzer<'_> {
             self.unresolved_program("Interpreter input contains unresolved shell expansions");
         } else {
             match name {
-                "sh" | "bash" | "zsh" => self.analyze(&input.text, depth + 1),
+                "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "mksh" | "fish" => {
+                    self.analyze(&input.text, depth + 1);
+                }
                 "node" => {
                     self.inspect_program(Language::JavaScript, &input.text, None);
                 }
@@ -394,8 +393,8 @@ impl Analyzer<'_> {
     pub(super) fn check_stream_consumer(&mut self, name: &str, args: &[Word]) {
         self.last_network_producer = matches!(name, "curl" | "wget" | "nc");
         let consumes_code = match name {
-            "sh" | "bash" | "zsh" => {
-                args.is_empty() || args.iter().all(|a| matches!(a.text.as_str(), "-s" | "--"))
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "mksh" | "fish" => {
+                shell_reads_stdin(args)
             }
             name if crate::is_python(name) => crate::python_cli::stdin(args),
             "node" => crate::node_cli::stdin(args),
@@ -413,6 +412,43 @@ impl Analyzer<'_> {
             self.unknown("Downloaded script contents are unavailable before execution");
         }
     }
+}
+
+/// Returns true when a shell invocation reads commands from standard input
+/// (no `-c` inline command and no positional script file before `-s` / `--`).
+fn shell_reads_stdin(args: &[Word]) -> bool {
+    let mut i = 0;
+    let mut saw_stdin_flag = false;
+    while i < args.len() {
+        let arg = args[i].text.as_str();
+        if arg == "--" || arg == "-" {
+            return true;
+        }
+        if arg == "-o" || arg == "+o" {
+            i += 2;
+            continue;
+        }
+        if let Some(flags) = arg.strip_prefix('-')
+            && !flags.is_empty()
+            && !flags.starts_with('-')
+        {
+            if flags.contains('c') {
+                return false;
+            }
+            if flags.contains('s') {
+                saw_stdin_flag = true;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        // First positional argument is a script file unless `-s` was set.
+        return saw_stdin_flag;
+    }
+    true
 }
 
 fn command_graph(root: Node<'_>, source: &str) -> distill_core::CommandGraph {

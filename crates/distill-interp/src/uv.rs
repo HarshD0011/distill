@@ -275,7 +275,12 @@ impl Analyzer<'_> {
                 );
                 return;
             }
-            if opts.has(&["--script"]) || file.text.ends_with(".py") || file.text == "-" {
+            if opts.has(&["--script"])
+                || std::path::Path::new(&file.text)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                || file.text == "-"
+            {
                 words.insert(0, literal("python3"));
             }
         }
@@ -318,12 +323,13 @@ impl Analyzer<'_> {
         self.cwd = saved;
     }
 
+    #[allow(clippy::too_many_lines)]
     fn uv_auxiliary(&mut self, args: &[Word]) -> bool {
         let Some(sub) = args.first() else {
             return false;
         };
         match sub.text.as_str() {
-            "help" => self.raise(Severity::Safe),
+            "help" | "generate-shell-completion" => self.raise(Severity::Safe),
             "python" | "cache" | "tool" => {
                 let Some(action) = args.get(1).filter(|word| !word.dynamic) else {
                     self.unresolved_program("uv command group has no established action");
@@ -417,7 +423,6 @@ impl Analyzer<'_> {
                 args,
                 args.get(1).is_some_and(|word| word.text == "uninstall"),
             ),
-            "generate-shell-completion" => self.raise(Severity::Safe),
             _ => return false,
         }
         true

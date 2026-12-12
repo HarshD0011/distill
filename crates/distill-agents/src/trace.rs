@@ -12,26 +12,34 @@ use std::{
 pub const MAX_EVENT_BYTES: usize = 32 * 1024 * 1024;
 const DELIVERY_TIMEOUT: Duration = Duration::from_millis(250);
 
+#[must_use]
 pub fn directory() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("DISTILL_TRACE_DIR") {
         return Some(PathBuf::from(path));
     }
     let home = std::env::var("HOME").ok()?;
-    let hash = home.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    let hash = home.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
     Some(std::env::temp_dir().join(format!("distill-vscode-{hash:016x}")))
 }
 
+#[must_use]
 pub fn is_completion(input: &str) -> bool {
     serde_json::from_str::<Value>(input).is_ok_and(|event| {
         matches!(
-            event["hook_event_name"].as_str(),
+            event["hook_event_name"]
+                .as_str()
+                .or_else(|| event["hookEventName"].as_str()),
             Some("PostToolUse" | "PostToolUseFailure")
         )
     })
 }
 
+/// Record a pre-command assessment trace.
+///
+/// # Errors
+/// Returns an error if trace serialization or delivery fails.
 pub fn assessment(
     host: Integration,
     input: &str,
@@ -49,6 +57,9 @@ pub fn assessment(
 }
 
 /// Record the final human decision after the supervised CLI's approval dialog.
+///
+/// # Errors
+/// Returns an error if the hook input is invalid or delivery fails.
 pub fn assessment_value(
     host: Integration,
     input: &str,
@@ -63,7 +74,8 @@ pub fn assessment_value(
     let blocked = response.pointer("/hookSpecificOutput/permissionDecision")
         == Some(&json!("deny"))
         || response.pointer("/hookSpecificOutput/decision/behavior") == Some(&json!("deny"))
-        || response.get("decision") == Some(&json!("block"));
+        || response.get("decision") == Some(&json!("block"))
+        || response.get("decision") == Some(&json!("deny"));
     let mut trace = envelope(host, &event, config)?;
     trace["kind"] = json!("assessment");
     trace["report"] = report.clone();
@@ -72,25 +84,36 @@ pub fn assessment_value(
         eprintln!("distill history: {error}");
     }
     if config.editor_trace.enabled && has_endpoints() {
-        deliver(trace)
+        deliver(&trace)
     } else {
         Ok(())
     }
 }
 
+/// Record a completion trace using default configuration.
+///
+/// # Errors
+/// Returns an error if the completion payload is invalid or delivery fails.
 pub fn completion(host: Integration, input: &str) -> Result<(), String> {
     completion_with_config(host, input, &distill_core::Config::default())
 }
 
+/// Record a completion trace with explicit configuration.
+///
+/// # Errors
+/// Returns an error if the completion payload is invalid or delivery fails.
 pub fn completion_with_config(
     host: Integration,
     input: &str,
     config: &distill_core::Config,
 ) -> Result<(), String> {
     let event: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let tool_name = event["tool_name"]
+        .as_str()
+        .or_else(|| event.pointer("/toolCall/name").and_then(Value::as_str));
     if !matches!(
-        event["tool_name"].as_str(),
-        Some("Bash" | "Write" | "Edit" | "MultiEdit")
+        tool_name,
+        Some("Bash" | "Write" | "Edit" | "MultiEdit" | "run_command")
     ) || !is_completion(input)
     {
         return Err("Expected a supported tool completion event".into());
@@ -119,9 +142,12 @@ pub fn completion_with_config(
         return Ok(());
     }
     let event: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let tool_name = event["tool_name"]
+        .as_str()
+        .or_else(|| event.pointer("/toolCall/name").and_then(Value::as_str));
     if !matches!(
-        event["tool_name"].as_str(),
-        Some("Bash" | "Write" | "Edit" | "MultiEdit")
+        tool_name,
+        Some("Bash" | "Write" | "Edit" | "MultiEdit" | "run_command")
     ) || !is_completion(input)
     {
         return Err("expected a supported tool completion event".into());
@@ -160,12 +186,16 @@ pub fn completion_with_config(
         eprintln!("distill history: {error}");
     }
     if config.editor_trace.enabled && has_endpoints() {
-        deliver(trace)
+        deliver(&trace)
     } else {
         Ok(())
     }
 }
 
+/// Record a failure trace.
+///
+/// # Errors
+/// Returns an error if the event payload is invalid or delivery fails.
 pub fn failure(
     host: Integration,
     input: &str,
@@ -188,7 +218,7 @@ pub fn failure(
         eprintln!("distill history: {error}");
     }
     if config.editor_trace.enabled && has_endpoints() {
-        deliver(trace)
+        deliver(&trace)
     } else {
         Ok(())
     }
@@ -211,7 +241,7 @@ fn private_metadata(metadata: &std::fs::Metadata) -> bool {
     let owner = std::env::var_os("HOME")
         .and_then(|home| std::fs::metadata(home).ok())
         .map(|m| m.uid());
-    metadata.mode() & 0o077 == 0 && owner == Some(metadata.uid())
+    metadata.mode().trailing_zeros() >= 6 && owner == Some(metadata.uid())
 }
 
 #[cfg(not(unix))]
@@ -224,9 +254,11 @@ fn envelope(
     event: &Value,
     config: &distill_core::Config,
 ) -> Result<Value, String> {
-    let required = |key: &str| {
-        event[key]
-            .as_str()
+    let required = |key: &str, alt: Option<&str>| {
+        event
+            .get(key)
+            .or_else(|| alt.and_then(|k| event.pointer(k)))
+            .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| format!("trace requires {key}; chats are never grouped by cwd alone"))
@@ -247,6 +279,7 @@ fn envelope(
     );
     let command = event
         .pointer("/tool_input/command")
+        .or_else(|| event.pointer("/toolCall/args/CommandLine"))
         .and_then(Value::as_str)
         .or_else(|| direct.then_some(file_command.as_str()))
         .ok_or("trace requires tool_input.command")?;
@@ -255,26 +288,26 @@ fn envelope(
     let execution_cwd = event
         .pointer("/tool_input/workdir")
         .or_else(|| event.pointer("/tool_input/cwd"))
+        .or_else(|| event.pointer("/toolCall/args/Cwd"))
         .and_then(Value::as_str)
-        .map(|path| cwd.join(path))
-        .unwrap_or_else(|| cwd.clone());
+        .map_or_else(|| cwd.clone(), |path| cwd.join(path));
     Ok(json!({
         "protocol": 1,
         "event_id": distill_core::new_id("evt"),
         "editor_pid": std::env::var("VSCODE_PID").ok().and_then(|pid| pid.parse::<u64>().ok()),
         "source": host,
         "session_title": event.get("session_title").or_else(|| event.get("thread_name")).and_then(Value::as_str),
-        "session_id": required("session_id")?,
-        "tool_use_id": required("tool_use_id")?,
-        "hook_event_name": required("hook_event_name")?,
-        "timestamp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        "session_id": required("session_id", Some("/conversationId"))?,
+        "tool_use_id": required("tool_use_id", Some("/toolCall/id"))?,
+        "hook_event_name": required("hook_event_name", Some("/hookEventName"))?,
+        "timestamp": u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX),
         "command": distill_core::privacy::redact(super::authenticated_command(command, config)),
         "cwd": execution_cwd,
         "session_cwd": cwd,
     }))
 }
 
-fn deliver(trace: Value) -> Result<(), String> {
+fn deliver(trace: &Value) -> Result<(), String> {
     let deadline = Instant::now() + DELIVERY_TIMEOUT;
     let Some(directory) = directory() else {
         return Ok(());
@@ -355,7 +388,7 @@ fn deliver(trace: Value) -> Result<(), String> {
             "Ambiguous editor routing; trace was not sent to another editor instance".into(),
         );
     }
-    send(endpoint, &trace, deadline)
+    send(endpoint, trace, deadline)
 }
 
 /// The recorder has its own small deadline and cannot consume the analysis budget.
@@ -426,7 +459,9 @@ fn exchange_in_directory(
             .set_write_timeout(Some(remaining(deadline)?))
             .map_err(|e| e.to_string())?;
         let end = (offset + 64 * 1024).min(bytes.len());
-        let written = stream.write(&bytes[offset..end]).map_err(trace_io_error)?;
+        let written = stream
+            .write(&bytes[offset..end])
+            .map_err(|e| trace_io_error(&e))?;
         if written == 0 {
             return Err("Trace connection closed during delivery".into());
         }
@@ -438,7 +473,7 @@ fn exchange_in_directory(
             .set_read_timeout(Some(remaining(deadline)?))
             .map_err(|e| e.to_string())?;
         let mut chunk = [0; 512];
-        let size = stream.read(&mut chunk).map_err(trace_io_error)?;
+        let size = stream.read(&mut chunk).map_err(|e| trace_io_error(&e))?;
         if size == 0 {
             break;
         }
@@ -459,7 +494,7 @@ fn exchange_in_directory(
 }
 
 #[cfg(unix)]
-fn trace_io_error(error: std::io::Error) -> String {
+fn trace_io_error(error: &std::io::Error) -> String {
     if matches!(
         error.kind(),
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
@@ -471,6 +506,7 @@ fn trace_io_error(error: std::io::Error) -> String {
 }
 
 #[cfg(unix)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 fn connect_socket(
     path: &Path,
     timeout: Duration,
@@ -497,7 +533,7 @@ fn connect_socket(
     let result = unsafe {
         libc::connect(
             stream.as_raw_fd(),
-            &address as *const _ as *const libc::sockaddr,
+            (&raw const address).cast::<libc::sockaddr>(),
             std::mem::size_of::<libc::sockaddr_un>() as _,
         )
     };
@@ -511,7 +547,7 @@ fn connect_socket(
             events: libc::POLLOUT,
             revents: 0,
         };
-        if unsafe { libc::poll(&mut descriptor, 1, timeout.as_millis().max(1) as i32) } <= 0 {
+        if unsafe { libc::poll(&raw mut descriptor, 1, timeout.as_millis().max(1) as i32) } <= 0 {
             return Err("Trace connection deadline exhausted".into());
         }
         if let Some(error) = stream.take_error().map_err(|e| e.to_string())? {
@@ -522,6 +558,10 @@ fn connect_socket(
     Ok(stream)
 }
 
+/// Query aggregated coverage data from the active editor trace broker.
+///
+/// # Errors
+/// Returns an error if no unambiguous editor broker is reachable.
 pub fn coverage() -> Result<Value, String> {
     let directory = directory().ok_or("Trace directory unavailable")?;
     let mut endpoints = Vec::new();
@@ -557,14 +597,20 @@ pub fn coverage() -> Result<Value, String> {
     )
 }
 
+/// Verify that the peer on a Unix socket belongs to the current effective UID.
+///
+/// # Errors
+/// Returns an error if peer credentials cannot be read or do not match.
 #[cfg(unix)]
 pub fn verify_peer(fd: i32) -> Result<(), String> {
     let uid = unsafe { libc::geteuid() };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     {
         let mut peer_uid = 0;
-        let mut peer_gid = 0;
-        if unsafe { libc::getpeereid(fd, &mut peer_uid, &mut peer_gid) } != 0 || peer_uid != uid {
+        let mut peer_group = 0;
+        if unsafe { libc::getpeereid(fd, &raw mut peer_uid, &raw mut peer_group) } != 0
+            || peer_uid != uid
+        {
             return Err("Unix peer credentials do not match the current user".into());
         }
     }

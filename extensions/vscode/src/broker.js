@@ -119,15 +119,22 @@ async function startBroker(config) {
               if (!identity) throw new Error('Editor host has exited');
               if (!clients.has(request.clientId)) {
                 if (clients.size >= 64) throw new Error('Too many recorder sessions');
-                // A new extension activation must never inherit old command data.
-                store.clear(request.roots.map(root => fs.realpathSync(root)));
+                // A window reload (same clientPid, new clientId) or sole activation clears prior data,
+                // while a separate live window (different clientPid) keeps its active session intact.
+                const freshRoots = request.roots
+                  .map(root => fs.realpathSync(root))
+                  .filter(root => ![...clients.values()].some(other => other.pid !== request.clientPid && other.roots.includes(root)));
+                if (freshRoots.length) store.clear(freshRoots);
               }
               clients.set(request.clientId, { pid: request.clientPid, identity, roots: request.roots.map(root => fs.realpathSync(root)) });
               leased = true;
             }
             roots.sort(); endpoint.roots = roots; publish(); break;
           }
-          case 'release': release(request.clientId); break;
+          case 'release':
+            release(request.clientId);
+            response = { activeClients: clients.size };
+            break;
           case 'record':
             if (typeof request.event?.session_cwd !== 'string'
                 || !path.isAbsolute(request.event.session_cwd)

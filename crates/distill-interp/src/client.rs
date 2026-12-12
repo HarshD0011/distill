@@ -89,7 +89,7 @@ impl Analyzer<'_> {
     ) {
         let old_location = self.shell_location.clone();
         if location.is_some() {
-            self.shell_location = location.clone();
+            self.shell_location.clone_from(&location);
         }
         match kind {
             CapabilityKind::NativeLoad => {
@@ -174,7 +174,7 @@ impl Analyzer<'_> {
                 }
                 Role::Script => self.client_file(client, &value, depth),
                 Role::Program if !value.dynamic => {
-                    self.client_program(client, &value.text, false, depth, None)
+                    self.client_program(client, &value.text, false, depth, None);
                 }
                 Role::Program => self.unresolved_program("Client program text is dynamic"),
                 _ => {}
@@ -395,7 +395,7 @@ impl Analyzer<'_> {
     }
 }
 
-/// SQLite dot arguments use their own quoting; they are not shell words.
+/// `SQLite` dot arguments use their own quoting; they are not shell words.
 fn sqlite_words(source: &str) -> Option<Vec<String>> {
     let chars = source.chars().collect::<Vec<_>>();
     let mut i = 0;

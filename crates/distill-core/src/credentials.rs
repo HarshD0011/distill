@@ -21,6 +21,10 @@ impl Drop for ServiceCredential {
     }
 }
 impl ServiceCredential {
+    /// Read and validate a credential payload from an IPC stream.
+    ///
+    /// # Errors
+    /// Returns an error if reading fails, the payload exceeds limits, or validation fails.
     pub fn read(reader: impl Read, config: &JudgeConfig) -> Result<Self, String> {
         let mut bytes = Zeroizing::new(Vec::new());
         reader
@@ -35,6 +39,10 @@ impl ServiceCredential {
         value.validate(config)?;
         Ok(value)
     }
+    /// Load and validate a provider credential from the process environment.
+    ///
+    /// # Errors
+    /// Returns an error if the credential fails validation.
     pub fn from_environment(config: &JudgeConfig) -> Result<Self, String> {
         let value = Self {
             provider: config.provider,
@@ -66,9 +74,14 @@ impl ServiceCredential {
         }
         Ok(())
     }
+    #[must_use]
     pub fn key(&self) -> Option<&str> {
         self.key.as_deref()
     }
+    /// Write the serialized credential payload to a pipe.
+    ///
+    /// # Errors
+    /// Returns an error if encoding or writing fails.
     pub fn write(&self, mut writer: impl Write) -> Result<(), String> {
         let bytes =
             Zeroizing::new(serde_json::to_vec(self).map_err(|_| "Credential encoding failed")?);

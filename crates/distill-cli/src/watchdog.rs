@@ -16,7 +16,7 @@ fn default_deadline_ms(args: &[String]) -> u64 {
     )
     .ok()
     .and_then(|cli| match cli.command {
-        crate::Commands::Hook { config, .. } => Some(config),
+        Some(crate::Commands::Hook { config, .. }) => Some(config),
         _ => None,
     })
     .flatten();
@@ -31,6 +31,7 @@ fn default_deadline_ms(args: &[String]) -> u64 {
     6000
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn supervise() -> bool {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if !matches!(
@@ -136,7 +137,7 @@ pub fn supervise() -> bool {
                     &input,
                     &format!(
                         "Analyzer worker failed or exceeded its output limit ({status}; output_bytes={})",
-                        captured.as_ref().map(|(_, bytes)| bytes.len()).unwrap_or(0)
+                        captured.as_ref().map_or(0, |(_, bytes)| bytes.len())
                     ),
                 );
                 return true;
@@ -148,7 +149,7 @@ pub fn supervise() -> bool {
             Ok(None) if started.elapsed() >= Duration::from_millis(deadline) => {
                 #[cfg(unix)]
                 unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    libc::kill(-child.id().cast_signed(), libc::SIGKILL);
                 }
                 let _ = child.kill();
                 let _ = child.wait();
@@ -162,7 +163,23 @@ pub fn supervise() -> bool {
 fn failure(args: &[String], input: &[u8], reason: &str) {
     let report = if args[0] == "hook" {
         let event = serde_json::from_slice::<serde_json::Value>(input).unwrap_or_default();
-        if event["hook_event_name"] == "PermissionRequest" {
+        let is_antigravity = args
+            .get(1)
+            .is_some_and(|host| matches!(host.as_str(), "antigravity" | "agy"))
+            || event.get("hookEventName").is_some();
+        if is_antigravity {
+            if matches!(
+                event["hookEventName"].as_str(),
+                Some("SessionStart" | "Stop" | "PostToolUse")
+            ) {
+                json!({})
+            } else {
+                json!({
+                    "decision": "deny",
+                    "reason": format!("Distill | Approval risk: HIGH | {reason}")
+                })
+            }
+        } else if event["hook_event_name"] == "PermissionRequest" {
             json!({"systemMessage": format!("Distill | Approval risk: HIGH | {reason}"), "hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": reason}}})
         } else if matches!(
             event["hook_event_name"].as_str(),

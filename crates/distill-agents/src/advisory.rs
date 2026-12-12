@@ -3,6 +3,7 @@ use distill_core::{AnalyzeRequest, Config, CoverageGap, Decision, GapCode, Repor
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+#[must_use]
 pub fn fallback_severity(report: &Report) -> Option<Severity> {
     let judge = report.judge.as_ref()?;
     if report.impact_severity.is_some() || judge["status"] != "advisory" {
@@ -11,6 +12,11 @@ pub fn fallback_severity(report: &Report) -> Option<Severity> {
     serde_json::from_value(judge["severity"].clone()).ok()
 }
 
+/// Enrich an incomplete static report with optional model advice.
+///
+/// # Panics
+/// Panics only if JSON serialization of internal report structures fails.
+#[allow(clippy::too_many_lines)]
 pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, started: Instant) {
     if !config.judge.enabled || report.unknowns.is_empty() {
         return;
@@ -31,7 +37,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
     }
     let mut remaining = request
         .budget_ms
-        .saturating_sub(started.elapsed().as_millis() as u64)
+        .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
         .min(config.judge.deadline_ms);
     if remaining < 20 {
         report.judge =
@@ -127,7 +133,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
     payload["model_policy_digest"] = json!(config.model_digest());
     remaining = request
         .budget_ms
-        .saturating_sub(started.elapsed().as_millis() as u64)
+        .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
         .min(config.judge.deadline_ms);
     if remaining < 20 {
         report.judge = Some(
@@ -174,7 +180,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
                         "model_policy_digest": config.model_digest(),
                         "request_digests": [digest],
                     }),
-                    left.min(Duration::from_millis(1000)),
+                    left.min(Duration::from_secs(1)),
                 ) {
                     Ok(batch) => {
                         if let Some(entry) = batch["results"].as_array().and_then(|v| v.first()) {
@@ -253,7 +259,7 @@ pub fn enrich(request: &AnalyzeRequest, report: &mut Report, config: &Config, st
         Err(error) => {
             report.judge = Some(
                 json!({"status":"unavailable","reason":"Local model service could not queue the review","detail":error}),
-            )
+            );
         }
     }
     let elapsed = model_started.elapsed().as_millis();
@@ -273,7 +279,7 @@ mod tests {
             distill_core::Integration::Codex,
             &event,
             config,
-            Default::default(),
+            crate::HookOptions::default(),
         )
         .unwrap()
         .1
@@ -375,7 +381,7 @@ mod tests {
                 distill_core::Integration::Codex,
                 &event,
                 &config,
-                Default::default(),
+                crate::HookOptions::default(),
             )
             .unwrap();
             assert_eq!(
@@ -410,7 +416,7 @@ mod tests {
             distill_core::Integration::Codex,
             &event,
             &config,
-            Default::default(),
+            crate::HookOptions::default(),
         )
         .unwrap();
         assert_eq!(report.impact_severity, None);
@@ -441,7 +447,7 @@ mod tests {
                 distill_core::Integration::Codex,
                 &event,
                 &config,
-                Default::default(),
+                crate::HookOptions::default(),
             )
             .unwrap();
             assert!(
@@ -465,7 +471,7 @@ mod tests {
             distill_core::Integration::Codex,
             &event,
             &config,
-            Default::default(),
+            crate::HookOptions::default(),
         )
         .unwrap();
         assert!(report.judge.is_none());
@@ -486,7 +492,7 @@ mod tests {
             distill_core::Integration::Codex,
             &event,
             &config,
-            Default::default(),
+            crate::HookOptions::default(),
         )
         .unwrap();
         assert_eq!(report.decision, distill_core::Decision::Ask);

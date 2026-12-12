@@ -1,10 +1,16 @@
 'use strict';
 const { execFile } = require('node:child_process');
+const { redact } = require('./privacy');
 function runWithInput(binary, args, { input, ...options }) {
   return new Promise((resolve, reject) => {
-    const child = execFile(binary, args, options, (error, stdout) => {
-      // Child errors may carry env/stdio metadata. Keep the secret path opaque.
-      if (error) return reject(new Error('Service command failed. Check the installed service and router settings.'));
+    const child = execFile(binary, args, options, (error, stdout, stderr) => {
+      // Never echo child stderr when secret input was piped on stdin.
+      if (error) {
+        const detail = input == null && typeof stderr === 'string'
+          ? redact(stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean) || '').slice(0, 240)
+          : '';
+        return reject(new Error(detail ? `Service command failed: ${detail}` : 'Service command failed. Check the installed service and router settings.'));
+      }
       resolve({ stdout });
     });
     child.stdin.on('error', () => {});
@@ -93,7 +99,8 @@ async function syncRouter({ binary, hosts, router, env = process.env, credential
   }
   const result = results[hosts.indexOf('codex')] || results[0];
   if (!result) throw new Error('No configured hook host is available.');
-  const call = async action => JSON.parse((await run(binary, ['service', action, ...(action === 'start' && credential ? ['--credential-stdin'] : [])], { env, ...(action === 'start' && credential ? { input: JSON.stringify(credential) } : {}), timeout: 6000, maxBuffer: 65536 })).stdout);
+  const configArgs = result.policy_path ? ['--config', result.policy_path] : [];
+  const call = async action => JSON.parse((await run(binary, ['service', action, ...configArgs, ...(action === 'start' && credential ? ['--credential-stdin'] : [])], { env, ...(action === 'start' && credential ? { input: JSON.stringify(credential) } : {}), timeout: 6000, maxBuffer: 65536 })).stdout);
   let status = await call('status');
   if (status.running && (restart || !router.enabled || status.history_enabled || status.policy_digest !== result.policy_digest)) {
     await call('stop');

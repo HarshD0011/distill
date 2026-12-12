@@ -45,6 +45,10 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+/// Resolve the session ledger directory.
+///
+/// # Errors
+/// Returns an error if no ledger directory is available.
 pub fn directory(config: &Config) -> Result<PathBuf, String> {
     config
         .ledger
@@ -125,7 +129,7 @@ fn transaction<T>(
     file.rewind().map_err(|e| e.to_string())?;
     file.set_len(0).map_err(|e| e.to_string())?;
     file.write_all(&bytes)
-        .and_then(|_| file.sync_data())
+        .and_then(|()| file.sync_data())
         .map_err(|e| e.to_string())?;
     Ok(result)
 }
@@ -157,6 +161,11 @@ fn signal(report: &mut Report, severity: Severity, rule: &str, text: &str, deny:
     report.explanation = format!("distill {}: {text}", severity.as_str().to_ascii_uppercase());
 }
 
+/// Record and evaluate session-level escalation signals for a command.
+///
+/// # Errors
+/// Returns an error if the session ledger cannot be locked or updated.
+#[allow(clippy::too_many_lines)]
 pub fn assess(
     config: &Config,
     source: &str,
@@ -192,7 +201,7 @@ pub fn assess(
             .iter()
             .map(|finding| finding.rule_id.as_str())
             .collect::<Vec<_>>();
-        signature.sort();
+        signature.sort_unstable();
         signature.dedup();
         let signature = sha256(format!("{retry_fingerprint}\0{}", signature.join("\0")).as_bytes());
         let reads = report
@@ -301,6 +310,10 @@ pub fn assess(
         Ok(())
     })
 }
+/// Record completion metadata for a previously assessed command.
+///
+/// # Errors
+/// Returns an error if the session ledger cannot be locked or updated.
 pub fn complete(
     config: &Config,
     source: &str,
@@ -319,6 +332,10 @@ pub fn complete(
         Ok(())
     })
 }
+/// Remove all stored ledger state for a session and workspace.
+///
+/// # Errors
+/// Returns an error if the ledger directory is unavailable or removal fails.
 pub fn clear(config: &Config, source: &str, session: &str, workspace: &Path) -> Result<(), String> {
     // Recovery must work even when the stored JSON is corrupt or over capacity.
     let directory = directory(config)?;
@@ -330,9 +347,13 @@ pub fn clear(config: &Config, source: &str, session: &str, workspace: &Path) -> 
     )?;
     lock(&file, std::time::Duration::ZERO)?;
     file.set_len(0)
-        .and_then(|_| file.sync_data())
+        .and_then(|()| file.sync_data())
         .map_err(|e| e.to_string())
 }
+/// Retrieve persisted shell options for a session, if any.
+///
+/// # Errors
+/// Returns an error if the session ledger cannot be locked or read.
 pub fn shell_options(
     config: &Config,
     source: &str,

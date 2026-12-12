@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const MAX_BYTES = 32 * 1024 * 1024;
-const BROKER_VERSION = 10;
+const BROKER_VERSION = 11;
 
 function traceDirectory() {
   if (process.env.DISTILL_TRACE_DIR) return process.env.DISTILL_TRACE_DIR;
