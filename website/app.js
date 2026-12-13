@@ -257,16 +257,16 @@ function animatePanel(panel) {
 
 // Examples are recorded CLI reports, not a browser implementation of the analyzer.
 const examples = {
-  safe: { command: 'echo hello', impact: 'Safe', decision: 'Allow', coverage: 'Accounted', risk: 'Safe', symbol: '✓', index: '01', reason: 'No modeled hazardous effect was found in the supported static semantics.' },
-  critical: { command: 'rm -rf /', impact: 'Critical', decision: 'Deny', coverage: 'Accounted', risk: 'Critical', symbol: '×', index: '02', reason: 'Recursive delete targets a protected path, root, or home directory.' },
-  unknown: { command: './deploy.sh', impact: 'Unknown', decision: 'Review', coverage: 'Opaque', risk: 'Medium', symbol: '?', index: '03', reason: 'Unknown command definition. The executable is not in a trusted macOS system location.' }
+  safe: { command: 'echo hello', impact: 'Safe', decision: 'Allow', coverage: 'Accounted', risk: 'Safe', symbol: '✓', index: '01', reason: 'Nothing risky found. Safe to run.' },
+  critical: { command: 'rm -rf /', impact: 'Critical', decision: 'Deny', coverage: 'Accounted', risk: 'Critical', symbol: '×', index: '02', reason: 'Deletes protected system or home folders.' },
+  unknown: { command: './deploy.sh', impact: 'Unknown', decision: 'Review', coverage: 'Opaque', risk: 'Medium', symbol: '?', index: '03', reason: 'Custom script — Distill can’t verify what’s inside without inspecting it.' }
 };
 
 const inspector = document.querySelector('.inspector');
 const exampleButtons = [...document.querySelectorAll('[data-example]')];
 const aiReviewToggle = document.getElementById('ai-review-toggle');
 // This is illustrative advice for the script context shown in the demo, not a live model response.
-const illustrativeReview = { impact: 'High', risk: 'High', symbol: '!', reason: 'The example script deploys files to a production server. Its --delete option can remove remote files that are missing locally.' };
+const illustrativeReview = { impact: 'High', risk: 'High', symbol: '!', reason: 'Deploys files to production using --delete, which can wipe remote files missing locally.' };
 let selectedExample = 'safe';
 
 function renderExample() {
@@ -288,8 +288,8 @@ function renderExample() {
   source.hidden = !assisted;
   if (!assisted) source.open = false;
   document.getElementById('ai-review-state').textContent = aiReviewToggle.checked ? 'On' : 'Off';
-  document.getElementById('ai-review-hint').textContent = assisted ? 'Illustrative advice. Static coverage stays visible.' :
-    aiReviewToggle.checked ? 'AI advice is on. This command keeps its static verdict.' : 'Optional illustrative advice for the selected command.';
+  document.getElementById('ai-review-hint').textContent = assisted ? 'Sample AI advice. Static coverage stays visible.' :
+    aiReviewToggle.checked ? 'AI advice is on. This command keeps its static verdict.' : 'Optional AI advice for unknown commands.';
   document.querySelector('.demo-index').textContent = `${example.index} / 03`;
   if (previousTone && previousTone !== inspector.dataset.tone) {
     animatePanel(document.getElementById('sample-result'));

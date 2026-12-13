@@ -1,0 +1,497 @@
+/* Human-readable typography & contrast scale across desktop and mobile. */
+
+/* Intro skip button */
+.intro-skip {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+
+/* Header & navigation */
+.site-header nav {
+  font-size: 15px;
+}
+.site-header .button-small {
+  font-size: 14px;
+}
+
+/* Hero & opening command story */
+.frame-topbar {
+  font-size: 12px;
+  letter-spacing: 0.9px;
+  color: hsl(var(--tone-400));
+}
+.story-hero .eyebrow,
+.story-chapter .eyebrow {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: hsl(var(--tone-300));
+}
+.story-chapter .eyebrow {
+  color: hsl(var(--tone-700));
+}
+.story-description {
+  font-size: 19px;
+  line-height: 1.65;
+  color: hsl(var(--tone-200));
+}
+.story-hero .button-primary {
+  font-size: 15px;
+}
+.story-watch {
+  font-size: 14px;
+  color: hsl(var(--tone-100));
+}
+.story-compatible > span {
+  font-size: 12px;
+  letter-spacing: 0.9px;
+  color: hsl(var(--tone-400));
+}
+.story-compatible > div {
+  font-size: 14px;
+  color: hsl(var(--tone-200));
+}
+.story-chapter > p:not(.eyebrow) {
+  max-width: 390px;
+  font-size: 16px;
+  line-height: 1.7;
+}
+.chapter-steps {
+  font-size: 14px;
+  gap: 14px;
+}
+.chapter-steps b {
+  font-size: 12px;
+}
+
+/* Hero command card */
+.agent-name {
+  font-size: 15px;
+}
+.agent-activity {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.agent-tool {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.story-terminal-bar {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.terminal-proposal {
+  font-size: 11.5px;
+  color: hsl(var(--tone-300));
+}
+.proposal-label {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.proposal-label > span:last-child {
+  font-size: 11.5px;
+  color: hsl(var(--tone-400));
+}
+.command-file-context {
+  font-size: 12px;
+  color: hsl(var(--tone-400));
+}
+.command-file-context b,
+.execution-label {
+  color: hsl(var(--tone-300));
+}
+.distill-check {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.unsafe-banner strong {
+  font-size: 15px;
+}
+.unsafe-banner p {
+  font-size: 13px;
+  color: #e4bfb4;
+  line-height: 1.55;
+}
+.unsafe-severity {
+  font-size: 11.5px;
+}
+.journey-resolution {
+  font-size: 13px;
+}
+.scene-label {
+  font-size: 11.5px;
+  letter-spacing: 0.4px;
+  color: hsl(var(--tone-400));
+}
+.replay-story {
+  font-size: 13px;
+  color: hsl(var(--tone-200));
+}
+.story-bottom {
+  font-size: 12px;
+  letter-spacing: 0.7px;
+  color: hsl(var(--tone-300));
+}
+.story-signoff {
+  font-size: 11.5px;
+}
+
+/* Chapter bars, eyebrows, and intro copy */
+.chapter-bar {
+  font-size: 12px;
+  letter-spacing: 0.9px;
+}
+.chapter-bar > span:last-child {
+  font-size: 11.5px;
+}
+.chapter-shell .eyebrow {
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.chapter-shell .demo-section-copy > p:not(.eyebrow),
+.chapter-shell .section-intro > p:last-child,
+.chapter-shell .workflow-heading > p,
+.chapter-shell .models-copy > p,
+.chapter-shell .install-layout > div:first-child > p:not(.eyebrow) {
+  font-size: 16px;
+  line-height: 1.7;
+  max-width: 440px;
+}
+.chapter-shell .text-link,
+.chapter-shell .install-doc-link {
+  font-size: 15px;
+}
+
+/* Interactive command inspector */
+.demo-caption .tiny-label,
+.demo-caption .demo-index {
+  font-size: 12px;
+}
+.inspector .window-bar {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.inspector .local-indicator {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.inspector .example-button {
+  font-size: 12.5px;
+  padding: 9px 11px;
+  color: hsl(var(--tone-300));
+}
+.inspector .ai-review-copy {
+  font-size: 14px;
+}
+.inspector .ai-review-copy > span:last-child {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.inspector .ai-demo-label {
+  font-size: 11px;
+  color: hsl(var(--tone-300));
+}
+.inspector .ai-switch-state {
+  font-size: 12.5px;
+  width: 26px;
+}
+.inspector .command-area .code-label,
+.inspector .result-heading .code-label {
+  font-size: 11.5px;
+  color: hsl(var(--tone-300));
+}
+.inspector .command-context {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.inspector .decision-tag {
+  font-size: 12.5px;
+  padding: 6px 12px;
+}
+.inspector .result-provenance {
+  font-size: 12.5px;
+}
+.inspector .result-reason {
+  font-size: 15px;
+  line-height: 1.65;
+  max-width: 100%;
+}
+.inspector .review-source {
+  font-size: 13.5px;
+}
+.inspector .review-source pre {
+  font-size: 12.5px;
+}
+.inspector .result-facts dt {
+  font-size: 12.5px;
+}
+.inspector .result-facts dd {
+  font-size: 14px;
+}
+.inspector .inspector-footer,
+.inspector .inspector-footer .code-label {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.demo-section .demo-note {
+  font-size: 13px;
+  line-height: 1.65;
+  max-width: 540px;
+}
+
+/* Principles strip */
+.principles-strip .strip-inner {
+  font-size: 14px;
+}
+.principles-strip .strip-inner > a {
+  font-size: 14px;
+}
+
+/* Approach rows */
+.chapter-shell .row-number {
+  font-size: 13px;
+}
+.chapter-shell .approach-row h3 {
+  font-size: 19px;
+}
+.chapter-shell .approach-row p {
+  font-size: 15px;
+  line-height: 1.7;
+  max-width: 440px;
+}
+.chapter-shell .row-tag {
+  font-size: 11.5px;
+  color: hsl(var(--tone-400));
+}
+
+/* Workflow trace & integrations */
+.trace-header {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.trace-header > span:last-child {
+  font-size: 11.5px;
+  color: hsl(var(--tone-400));
+}
+.trace-project strong {
+  font-size: 15px;
+}
+.trace-project div > span {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.trace-row > code {
+  font-size: 14px;
+}
+.trace-badge {
+  font-size: 11.5px;
+  padding: 5px 8px;
+}
+.trace-expanded {
+  font-size: 13px;
+}
+.trace-expanded > p {
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.trace-bottom {
+  font-size: 13px;
+  color: hsl(var(--tone-300));
+}
+.chapter-shell .integration-list h3 {
+  font-size: 21px;
+}
+.chapter-shell .integration-list p {
+  font-size: 15px;
+  line-height: 1.65;
+}
+.chapter-shell .integration-list a {
+  font-size: 14px;
+}
+
+/* Models & economics */
+.chapter-shell .model-label {
+  font-size: 11.5px;
+  color: hsl(var(--tone-300));
+}
+.chapter-shell .model-card p {
+  font-size: 15px;
+  line-height: 1.65;
+}
+.chapter-shell .model-capability {
+  font-size: 12.5px;
+}
+.model-test-badge {
+  font-size: 11.5px;
+}
+.chapter-shell .model-economics-copy,
+.chapter-shell .model-speed-summary p,
+.chapter-shell .model-benchmark-copy {
+  font-size: 15px;
+  line-height: 1.7;
+}
+.model-test-stats dt {
+  font-size: 12.5px;
+}
+.chapter-shell .model-stat-detail {
+  font-size: 12.5px;
+  color: hsl(var(--tone-300));
+}
+.chapter-shell .model-test-note,
+.chapter-shell .model-note {
+  font-size: 13px;
+  line-height: 1.65;
+  color: hsl(var(--tone-300));
+}
+.model-speed-summary h4 {
+  font-size: 16px;
+}
+.chapter-shell .model-setup h3 {
+  font-size: 19px;
+}
+.chapter-shell .model-setup li {
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+
+/* Boundaries */
+.chapter-shell .boundary-grid h3 {
+  font-size: 18px;
+}
+.chapter-shell .boundary-grid p {
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+/* Install & platform support */
+.platform-support h3 {
+  font-size: 15px;
+}
+.platform-status li > span {
+  font-size: 14px;
+}
+.platform-status li > strong {
+  font-size: 12px;
+}
+.chapter-shell .platform-support > p {
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.chapter-shell .install-tabs button {
+  font-size: 14px;
+}
+.chapter-shell .install-step-label {
+  font-size: 12px;
+  color: hsl(var(--tone-300));
+}
+.chapter-shell .install-content ol {
+  font-size: 15px;
+  line-height: 1.7;
+}
+.chapter-shell .install-panel .button-accent {
+  font-size: 14px;
+}
+.chapter-shell .install-small {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: hsl(var(--tone-300));
+}
+.chapter-shell .copy-block pre {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.chapter-shell .copy-button {
+  font-size: 12.5px;
+}
+
+/* FAQ, chapter rail, toast, footer */
+.chapter-shell .faq-list summary {
+  font-size: 16px;
+}
+.chapter-shell .faq-list details > p {
+  font-size: 15px;
+  line-height: 1.7;
+  color: hsl(var(--tone-300));
+}
+.chapter-rail a > span {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.toast {
+  font-size: 14px;
+}
+.site-footer .footer-top > p,
+.site-footer .footer-top > div,
+.site-footer .footer-bottom {
+  font-size: 14px;
+  color: hsl(var(--tone-300));
+}
+
+/* Keep mobile readable too — never shrink body or labels to tiny text */
+@media (max-width: 820px) {
+  .story-description { font-size: 16px; }
+  .story-chapter > p:not(.eyebrow) { font-size: 15px; }
+  .agent-activity { font-size: 12px; }
+  .story-terminal-bar { font-size: 11.5px; }
+  .distill-check { font-size: 12px; }
+  .journey-resolution { font-size: 12px; }
+}
+@media (max-width: 560px) {
+  .intro-skip { font-size: 12px; }
+  .story-hero .eyebrow,
+  .story-chapter .eyebrow,
+  .chapter-shell .eyebrow,
+  .chapter-bar,
+  .demo-caption .tiny-label,
+  .frame-topbar,
+  .story-bottom,
+  .scene-label { font-size: 11.5px; letter-spacing: 0.5px; }
+  .story-description,
+  .chapter-shell .demo-section-copy > p:not(.eyebrow),
+  .chapter-shell .section-intro > p:last-child,
+  .chapter-shell .workflow-heading > p,
+  .chapter-shell .models-copy > p,
+  .chapter-shell .install-layout > div:first-child > p:not(.eyebrow) { font-size: 15px; }
+  .story-hero .button-primary,
+  .story-watch,
+  .chapter-shell .text-link,
+  .chapter-shell .install-doc-link,
+  .chapter-shell .install-tabs button,
+  .chapter-shell .install-panel .button-accent { font-size: 13.5px; }
+  .inspector .example-button,
+  .inspector .ai-review-copy,
+  .inspector .ai-review-copy > span:last-child,
+  .inspector .result-facts dt,
+  .inspector .result-facts dd,
+  .demo-section .demo-note,
+  .principles-strip .strip-inner,
+  .principles-strip .strip-inner > a,
+  .trace-row > code,
+  .trace-expanded,
+  .trace-expanded > p,
+  .trace-bottom,
+  .chapter-shell .model-test-note,
+  .chapter-shell .model-note,
+  .chapter-shell .platform-support > p,
+  .chapter-shell .install-small,
+  .chapter-shell .copy-block pre { font-size: 13px; }
+  .inspector .result-reason,
+  .chapter-shell .approach-row p,
+  .chapter-shell .integration-list p,
+  .chapter-shell .model-card p,
+  .chapter-shell .model-economics-copy,
+  .chapter-shell .model-speed-summary p,
+  .chapter-shell .model-benchmark-copy,
+  .chapter-shell .model-setup li,
+  .chapter-shell .boundary-grid p,
+  .chapter-shell .install-content ol,
+  .chapter-shell .faq-list summary,
+  .chapter-shell .faq-list details > p { font-size: 14px; }
+  .unsafe-banner strong { font-size: 13.5px; }
+  .unsafe-banner p { font-size: 12px; }
+  .unsafe-severity,
+  .trace-badge,
+  .model-test-badge,
+  .platform-status li > strong,
+  .model-test-stats dt { font-size: 11px; }
+  .replay-story { font-size: 12px; }
+}
