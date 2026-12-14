@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="distill-vscode-host-", dir="/tmp") as t
     print(install.stdout, end="", flush=True)
     if install.returncode:
         raise SystemExit(install.stderr)
-    installed = list((temporary / 'extensions').glob(f'distill.distill-trace-{version}*'))
+    installed = list((temporary / 'extensions').glob(f'harshdhiman.distill-trace-{version}*'))
     if len(installed) != 1:
         raise SystemExit('Could not identify the installed platform-specific extension')
     environment['DISTILL_HOST_TEST_EXTENSION'] = str(installed[0])

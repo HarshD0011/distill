@@ -56,7 +56,7 @@ async function main() {
     const result={replayedCommands:cases.length+(extensionCheck?1:0),rows:session.commands.length,unknown:session.commands.filter(row=>row.severity==='unknown').length,unassessed:session.commands.filter(row=>row.assessmentCount===0).length,proposed:session.commands.filter(row=>row.status==='proposed').length,completed:session.commands.filter(row=>row.status==='completed').length,blocked:session.commands.filter(row=>row.status==='blocked').length,candidateExecution:false};
     if(extensionCheck) {
       // Use this fixture's CLI metadata, not a duplicated policy-version literal.
-      const doctor = JSON.parse(execFileSync(binary, ['doctor', '--json', '--config', policy, '--workspace-root', directory], { encoding:'utf8', timeout:5000 }));
+      const doctor = JSON.parse(execFileSync(binary, ['doctor', '--json', '--config', policy, '--workspace-root', directory], { encoding:'utf8', timeout:15000 }));
       result.behaviorPolicyVersion = doctor.behavior_policy_version;
       const compact=(await rpc(broker.endpoint,{action:'snapshot',compact:true})).sessions.find(session=>session.id==='audit');
       result.extension={session:compact,details:[]};

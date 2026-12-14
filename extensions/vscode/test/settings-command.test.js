@@ -119,7 +119,7 @@ test('the shipped LLM settings button opens the masked settings form, with advan
   await receiveSettings({ type: 'advanced' });
   assert.equal(opened.length, 1);
   assert.equal(opened[0].id, 'workbench.action.openSettings');
-  assert.equal(opened[0].args[0], '@ext:distill.distill-trace llm');
+  assert.equal(opened[0].args[0], '@ext:harshdhiman.distill-trace llm');
   await receive({ type: 'ready' });
   assert.ok(messages.some(message => message.type === 'router-state' && message.router.enabled === false));
   assert.deepEqual(errors, []);

@@ -10,7 +10,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 async function smoke(driverContext) {
-  const extension = vscode.extensions.getExtension('distill.distill-trace');
+  const extension = vscode.extensions.getExtension('harshdhiman.distill-trace');
   assert.ok(extension, 'Packaged extension was discovered');
   await extension.activate();
   const runtime = await extension.exports.ready();

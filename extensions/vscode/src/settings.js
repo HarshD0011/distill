@@ -88,7 +88,7 @@ function createRouterSettings(vscode, context, { configuration, credentials, app
           await runConnect(current, hosts);
           return;
         }
-        if (message.type === 'advanced') { await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:distill.distill-trace llm'); return; }
+        if (message.type === 'advanced') { await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:harshdhiman.distill-trace llm'); return; }
         if (!['save', 'forget'].includes(message.type) || working) return;
         working = true;
         try {

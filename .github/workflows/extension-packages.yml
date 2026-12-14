@@ -21,12 +21,14 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: extensions/vscode/package-lock.json
-      - run: cargo build --locked -p distill-cli -p distill-service
+      - run: cargo build --release --locked -p distill-cli -p distill-service
       - run: npm ci
         working-directory: extensions/vscode
       - run: npm run check && npm test
         working-directory: extensions/vscode
-      - run: npm run package
+        env:
+          DISTILL_TEST_BINARY: ${{ github.workspace }}/target/release/distill
+      - run: python3 scripts/package.py --binary "${{ github.workspace }}/target/release/distill"
         working-directory: extensions/vscode
       - run: python3 scripts/package_smoke.py distill-trace-*.vsix
         working-directory: extensions/vscode

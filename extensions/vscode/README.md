@@ -48,7 +48,7 @@ Run `python3 scripts/package_smoke.py path/to/package.vsix` to check fresh CLI/s
 
 ## Publish to the VS Code Marketplace
 
-The **extension packages** GitHub Actions workflow builds and tests `darwin-arm64`, `darwin-x64`, `linux-arm64`, and `linux-x64` packages on native runners. Run it manually or push an `extension-v0.5.18` tag, then download the VSIX artifacts. For a first release, create or verify ownership of the `distill` publisher in [Marketplace publisher management](https://marketplace.visualstudio.com/manage), then upload the matching packages there. The manifest publisher must match the account you control. Building a VSIX does not publish it or verify publisher ownership.
+The **extension packages** GitHub Actions workflow builds and tests `darwin-arm64`, `darwin-x64`, `linux-arm64`, and `linux-x64` packages on native runners. Run it manually or push an `extension-v0.5.18` tag, then download the VSIX artifacts. For a first release, create or verify ownership of the `harshdhiman` publisher in [Marketplace publisher management](https://marketplace.visualstudio.com/manage), then upload the matching packages there. The manifest publisher must match the account you control. Building a VSIX does not publish it or verify publisher ownership.
 
 Publish all supported platform packages under the same extension ID and version so users get the correct bundled binaries automatically. Follow [VS Code's publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) for account setup and authenticated publishing; use its Trusted Publishing guidance when adding automated release publishing. The build workflow only produces artifacts.
 
