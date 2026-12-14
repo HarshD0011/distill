@@ -32,6 +32,12 @@ No Rust, Cargo, or separate CLI install required:
 
 See the [VS Code extension guide](extensions/vscode/README.md#install-and-connect) for full details.
 
+### Platform support
+
+- **macOS (`arm64` / `x64`):** Supported (VS Code extension, bundled CLI/service, hooks, native critical-command approval dialog, and Seatbelt containment).
+- **Linux:** Extension packaging and native approval UI are **in development** (paused for Marketplace release for now). The CLI and Landlock + seccomp containment can still be built from source.
+- **Windows:** CLI and containment foundation in development (extension unsupported).
+
 ### Option 2: Standalone CLI (From Source)
 
 Requires a Rust toolchain (edition 2024):
