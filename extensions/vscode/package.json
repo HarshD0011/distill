@@ -2,7 +2,7 @@
   "name": "distill-trace",
   "displayName": "Distill \u2014 Chat Command Trace",
   "description": "Command safety checks and temporary chat traces for Codex, Claude Code, and Antigravity CLI. Bundles the Distill CLI with automatic tool discovery and approval-based hook setup.",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "publisher": "harshdhiman",
   "icon": "media/icon.png",
   "galleryBanner": {

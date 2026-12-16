@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.20
+
+- Refresh and tighten the Marketplace README for clearer getting-started instructions, requirements, and privacy overview.
+- Align macOS (`darwin-arm64` and `darwin-x64`) Marketplace release packaging.
+
 ## 0.5.19
 
 - Show the full command directly when expanding a trace row in the sidebar (keeping technical context behind **More details**).
