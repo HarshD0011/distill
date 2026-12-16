@@ -64,7 +64,7 @@ function activate(context) {
   const ensureRuntime = () => {
     if (disposed) return Promise.reject(new Error('Distill is inactive.'));
     if (vscode.env.remoteName || !['darwin', 'linux'].includes(process.platform)) {
-      return Promise.reject(new Error('V1 supports local desktop VS Code on macOS and Linux.'));
+      return Promise.reject(new Error('V1 supports local desktop VS Code on macOS (Linux support is in development).'));
     }
     if (!runtimePromise) runtimePromise = ensureBinary({
       extensionPath: context.extensionPath,
@@ -101,7 +101,7 @@ function activate(context) {
   const prepare = (force = false) => {
     if (disposed) return Promise.reject(new Error('Distill is inactive.'));
     if (vscode.env.remoteName || !['darwin', 'linux'].includes(process.platform)) {
-      return Promise.reject(new Error('V1 supports local desktop VS Code on macOS and Linux.'));
+      return Promise.reject(new Error('V1 supports local desktop VS Code on macOS (Linux support is in development).'));
     }
     if (!vscode.workspace.isTrusted || !roots().length) return Promise.reject(new Error('Open a trusted local folder to record command traces.'));
     ensureRuntime();

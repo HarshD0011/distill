@@ -236,4 +236,209 @@ impl Analyzer<'_> {
             }
         }
     }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn grep(&mut self, args: &[Word]) {
+        let mut paths = Vec::new();
+        let mut explicit_pattern = false;
+        let mut recursive = false;
+        let mut options = true;
+        let mut index = 0;
+        while let Some(word) = args.get(index) {
+            let text = word.text.as_str();
+            if options && text == "--" {
+                options = false;
+                index += 1;
+                continue;
+            }
+            if options && text.starts_with('-') && text != "-" {
+                if word.dynamic {
+                    self.context_partial = true;
+                    self.unknown("Unmodeled option on a read-oriented command");
+                    index += 1;
+                    continue;
+                }
+                if matches!(text, "--help" | "--version" | "-V") && args.len() == 1 {
+                    self.raise(Severity::Safe);
+                    return;
+                }
+                if text.starts_with("--") {
+                    let (flag, inline) = text
+                        .split_once('=')
+                        .map_or((text, None), |(flag, value)| (flag, Some(value)));
+                    if [
+                        "--regexp",
+                        "--file",
+                        "--after-context",
+                        "--before-context",
+                        "--context",
+                        "--max-count",
+                        "--color",
+                        "--colour",
+                        "--label",
+                        "--binary-files",
+                        "--devices",
+                        "--directories",
+                        "--include",
+                        "--exclude",
+                        "--exclude-dir",
+                        "--exclude-from",
+                    ]
+                    .contains(&flag)
+                    {
+                        let optional_value = matches!(flag, "--color" | "--colour");
+                        let value = if let Some(value) = inline {
+                            Some((value, word))
+                        } else if optional_value {
+                            None
+                        } else {
+                            index += 1;
+                            args.get(index).map(|value| (value.text.as_str(), value))
+                        };
+                        if let Some((value, source)) = value {
+                            match flag {
+                                "--regexp" => explicit_pattern = true,
+                                "--file" => {
+                                    explicit_pattern = true;
+                                    self.read_destination(&Word {
+                                        text: value.into(),
+                                        dynamic: source.dynamic,
+                                        tilde_expansion: source.tilde_expansion && inline.is_none(),
+                                        substitutions: vec![],
+                                    });
+                                }
+                                "--exclude-from" => {
+                                    self.read_destination(&Word {
+                                        text: value.into(),
+                                        dynamic: source.dynamic,
+                                        tilde_expansion: source.tilde_expansion && inline.is_none(),
+                                        substitutions: vec![],
+                                    });
+                                }
+                                _ => {}
+                            }
+                        } else if !optional_value {
+                            self.context_partial = true;
+                            self.unknown("Search option value is missing");
+                        }
+                    } else if matches!(flag, "--recursive" | "--dereference-recursive")
+                        && inline.is_none()
+                    {
+                        recursive = true;
+                    } else if inline.is_none()
+                        && [
+                            "--extended-regexp",
+                            "--fixed-strings",
+                            "--basic-regexp",
+                            "--perl-regexp",
+                            "--ignore-case",
+                            "--no-ignore-case",
+                            "--invert-match",
+                            "--word-regexp",
+                            "--line-regexp",
+                            "--count",
+                            "--files-without-match",
+                            "--files-with-matches",
+                            "--only-matching",
+                            "--quiet",
+                            "--silent",
+                            "--no-messages",
+                            "--byte-offset",
+                            "--with-filename",
+                            "--no-filename",
+                            "--line-number",
+                            "--initial-tab",
+                            "--null",
+                            "--text",
+                            "--line-buffered",
+                            "--null-data",
+                            "--binary",
+                            "--mmap",
+                            "--help",
+                            "--version",
+                        ]
+                        .contains(&flag)
+                    {
+                        // Modeled read-only flag.
+                    } else {
+                        self.context_partial = true;
+                        self.unknown("Unmodeled option on a read-oriented command");
+                    }
+                } else {
+                    let cluster = &text[1..];
+                    for (offset, flag) in cluster.char_indices() {
+                        if matches!(flag, 'e' | 'f' | 'A' | 'B' | 'C' | 'm' | 'D' | 'd') {
+                            let rest = &cluster[offset + flag.len_utf8()..];
+                            let value = if rest.is_empty() {
+                                index += 1;
+                                args.get(index)
+                                    .map(|value| (value.text.as_str(), value, false))
+                            } else {
+                                Some((rest, word, true))
+                            };
+                            if let Some((value, source, is_inline)) = value {
+                                match flag {
+                                    'e' => explicit_pattern = true,
+                                    'f' => {
+                                        explicit_pattern = true;
+                                        self.read_destination(&Word {
+                                            text: value.into(),
+                                            dynamic: source.dynamic,
+                                            tilde_expansion: source.tilde_expansion && !is_inline,
+                                            substitutions: vec![],
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                self.context_partial = true;
+                                self.unknown("Search option value is missing");
+                            }
+                            break;
+                        }
+                        if matches!(flag, 'r' | 'R') {
+                            recursive = true;
+                        } else if !"EFGPivwxcLloqsbhHnTuZaISOpzUy0".contains(flag) {
+                            self.context_partial = true;
+                            self.unknown("Unmodeled option on a read-oriented command");
+                        }
+                    }
+                }
+            } else {
+                paths.push(word);
+            }
+            index += 1;
+        }
+        if !explicit_pattern && !paths.is_empty() {
+            paths.remove(0);
+        }
+        if paths.is_empty() {
+            if recursive {
+                if let Some(cwd) = self.cwd.clone() {
+                    self.read_destination(&Word {
+                        text: cwd.to_string_lossy().into_owned(),
+                        dynamic: false,
+                        tilde_expansion: false,
+                        substitutions: vec![],
+                    });
+                }
+                self.context_partial = true;
+                self.unknown("Recursive search contents depend on the filesystem");
+            } else {
+                self.raise(Severity::Safe);
+            }
+        } else {
+            for path in paths {
+                if path.text == "-" {
+                    self.raise(Severity::Safe);
+                    continue;
+                }
+                self.read_destination(path);
+                if recursive || self.resolve(path).is_some_and(|path| path.is_dir()) {
+                    self.context_partial = true;
+                    self.unknown("Recursive search contents depend on the filesystem");
+                }
+            }
+        }
+    }
 }

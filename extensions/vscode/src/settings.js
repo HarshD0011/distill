@@ -6,6 +6,15 @@ const FIELDS = { enabled: false, provider: 'openai_compatible', apiMode: 'provid
 function formValues(configuration) {
   const values = Object.fromEntries(Object.entries(FIELDS).map(([key, fallback]) => [key, configuration.inspect(`llm.${key}`)?.globalValue ?? fallback]));
   if (values.model === CUSTOM_MODEL) values.model = configuration.inspect('llm.customModel')?.globalValue ?? '';
+  if (configuration.inspect('llm.apiMode')?.globalValue === undefined) {
+    const canDefaultDecisions = values.provider === 'openai_compatible'
+      && !values.sendScriptContents
+      && (!values.model || values.model === 'gpt-6-luna')
+      && values.reasoningEffort === 'provider_default'
+      && values.reviewFormat === 'severity'
+      && !values.endpoint;
+    values.apiMode = canDefaultDecisions ? 'decisions' : 'provider_default';
+  }
   return values;
 }
 function validateForm(values) {

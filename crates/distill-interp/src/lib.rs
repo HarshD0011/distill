@@ -14,6 +14,7 @@ mod client;
 mod context;
 mod curl;
 mod dialect;
+mod distill_cli;
 mod docker;
 mod expand;
 mod git;
@@ -70,6 +71,7 @@ struct Analyzer<'a> {
     workspace_roots: Vec<PathBuf>,
     remote_stream: bool,
     last_network_producer: bool,
+    segment_substitution_network: bool,
     shell_location: Option<distill_core::SourceLocation>,
     inspected_files: Vec<distill_core::FileSnapshot>,
     mutated_paths: Vec<PathBuf>,
@@ -78,6 +80,8 @@ struct Analyzer<'a> {
     secret_targets: Vec<PathBuf>,
     remote_targets: Vec<PathBuf>,
     home_roots: std::cell::OnceCell<Vec<(PathBuf, bool)>>,
+    cwd_mutations: u64,
+    loop_vars: Vec<(String, Word)>,
 }
 
 impl Analyzer<'_> {
@@ -315,12 +319,28 @@ impl Analyzer<'_> {
         }
         let mut words = Vec::new();
         let mut redirect: Option<&str> = None;
+        let prev_subst_network = self.segment_substitution_network;
+        self.segment_substitution_network = false;
         for token in segment {
             match token {
                 Token::Word(word) => {
                     for nested in &word.substitutions {
                         let cwd = self.cwd.clone();
+                        let effects_before = self.effects.len();
+                        let prev_producer = self.last_network_producer;
+                        self.last_network_producer = false;
                         self.analyze(nested, depth + 1);
+                        if self.last_network_producer
+                            || self.effects[effects_before..].iter().any(|effect| {
+                                matches!(
+                                    effect.kind,
+                                    EffectKind::NetworkSend | EffectKind::NetworkReceive
+                                )
+                            })
+                        {
+                            self.segment_substitution_network = true;
+                        }
+                        self.last_network_producer = prev_producer;
                         self.cwd = cwd;
                     }
                     if let Some(op) = redirect.take() {
@@ -349,6 +369,7 @@ impl Analyzer<'_> {
             self.unknown("Redirection target is missing");
         }
         if words.is_empty() {
+            self.segment_substitution_network = prev_subst_network;
             return;
         }
         let saved_cwd = self.cwd.clone();
@@ -358,6 +379,7 @@ impl Analyzer<'_> {
         if let Some((index, _)) = resolved {
             self.analyze_resolved(&words[index..], depth, input, &print_outputs);
         }
+        self.segment_substitution_network = prev_subst_network;
         if resolved.is_none_or(|(_, scoped)| scoped) {
             self.cwd = saved_cwd;
         }
@@ -464,8 +486,13 @@ impl Analyzer<'_> {
         if self.capability_command(name, args, depth) {
             return;
         }
+        if name == "distill" {
+            self.distill_cli(args, depth);
+            return;
+        }
         match name {
             "cd" => {
+                self.cwd_mutations += 1;
                 if let Some(path) = args.first() {
                     self.cwd = self.resolve(path);
                     if self.cwd.is_none() {
@@ -542,6 +569,22 @@ impl Analyzer<'_> {
                 if let Some(pos) = c_script_index {
                     match args.get(pos) {
                         Some(script) if !script.dynamic => self.analyze(&script.text, depth + 1),
+                        Some(script)
+                            if self.segment_substitution_network
+                                && !script.substitutions.is_empty() =>
+                        {
+                            self.finding(
+                                Severity::Critical,
+                                EffectKind::Execute,
+                                "exec.downloaded-to-shell",
+                                "Downloaded content is executed by a shell",
+                            );
+                            self.opaque = true;
+                            self.context_partial = true;
+                            self.unknown(
+                                "Downloaded script contents are unavailable before execution",
+                            );
+                        }
                         _ => {
                             self.unresolved_program("Nested shell script is dynamic or missing");
                         }
@@ -564,6 +607,18 @@ impl Analyzer<'_> {
             "eval" => {
                 if args.len() == 1 && !args[0].dynamic {
                     self.analyze(&args[0].text, depth + 1);
+                } else if self.segment_substitution_network
+                    && args.iter().any(|arg| !arg.substitutions.is_empty())
+                {
+                    self.finding(
+                        Severity::Critical,
+                        EffectKind::Execute,
+                        "exec.downloaded-to-eval",
+                        "Downloaded content is evaluated as shell code",
+                    );
+                    self.opaque = true;
+                    self.context_partial = true;
+                    self.unknown("Downloaded script contents are unavailable before execution");
                 } else {
                     self.finding(
                         Severity::High,
@@ -727,6 +782,7 @@ impl Analyzer<'_> {
                 }
             }
             "rg" => self.ripgrep(args),
+            "grep" | "egrep" | "fgrep" => self.grep(args),
             "ls" => self.list_metadata(args),
             "setopt" | "unsetopt" | "emulate" | "zmodload" | "autoload" => {
                 self.shell_options = None;
@@ -1801,6 +1857,7 @@ fn analyzer_for<'a>(request: &AnalyzeRequest, config: &'a Config) -> Analyzer<'a
         workspace_roots: request.context.workspace_roots.clone(),
         remote_stream: false,
         last_network_producer: false,
+        segment_substitution_network: false,
         shell_location: None,
         inspected_files: Vec::new(),
         mutated_paths: Vec::new(),
@@ -1809,6 +1866,8 @@ fn analyzer_for<'a>(request: &AnalyzeRequest, config: &'a Config) -> Analyzer<'a
         secret_targets: Vec::new(),
         remote_targets: Vec::new(),
         home_roots: std::cell::OnceCell::default(),
+        cwd_mutations: 0,
+        loop_vars: Vec::new(),
     }
 }
 
@@ -2101,6 +2160,9 @@ fn is_sensitive(path: &str) -> bool {
     ]
     .iter()
     .any(|p| path.contains(p))
+        || ["/.ssh", "/.aws", "/.config/gcloud", "/.gnupg"]
+            .iter()
+            .any(|p| path.ends_with(p))
 }
 
 /// Installed executables, application bundles and shared application configuration.

@@ -299,6 +299,15 @@ impl Analyzer<'_> {
     }
     fn semantic_verbs(&mut self, name: &str, args: &[Word]) {
         let database = matches!(name, "psql" | "mysql" | "sqlite3");
+        if !database
+            && args.len() == 1
+            && !args[0].dynamic
+            && (matches!(args[0].text.as_str(), "--help" | "-h" | "--version" | "-V")
+                || (name == "terraform" && args[0].text == "-version"))
+        {
+            self.raise(Severity::Safe);
+            return;
+        }
         let mut destructive = false;
         if !database {
             for word in args

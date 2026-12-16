@@ -12,6 +12,12 @@ struct Rule {
     prerequisites: Vec<String>,
     recipes: Vec<String>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MakeVar {
+    Literal(String),
+    Unresolved,
+}
 struct Invocation {
     cwd: PathBuf,
     files: Vec<PathBuf>,
@@ -140,6 +146,10 @@ impl Analyzer<'_> {
         self.context_partial = true;
         self.unknown("Makefile analysis is partial: variables, includes, implicit rules, and functions are unresolved");
         self.raise(Severity::Medium);
+        if depth > self.config.analysis.expansion_depth_max || !self.within_budget() {
+            self.unknown("Makefile recursion depth limit reached");
+            return true;
+        }
         let Some(cwd) = self.cwd.clone() else {
             self.unknown("Make requires a working directory");
             return true;
@@ -152,6 +162,8 @@ impl Analyzer<'_> {
             }
         };
         let mut rules = BTreeMap::<String, Rule>::new();
+        let mut vars = BTreeMap::<String, MakeVar>::new();
+        vars.insert("MAKE".into(), MakeVar::Literal("make".into()));
         let mut default_target = None;
         let mut retained_bytes = 0;
         for file in &invocation.files {
@@ -161,6 +173,7 @@ impl Analyzer<'_> {
                         &text,
                         &self.budget,
                         &mut rules,
+                        &mut vars,
                         &mut default_target,
                         &mut retained_bytes,
                     ) {
@@ -215,16 +228,24 @@ impl Analyzer<'_> {
                 visited.insert(target);
                 let mut shell_recipes = Vec::new();
                 for recipe in &rule.recipes {
-                    let Some(recipe) = recipe_shell(recipe) else {
+                    let (expanded, had_unresolved) = recipe_shell(recipe, &vars);
+                    if had_unresolved {
                         self.unknown("Makefile recipe contains an unresolved Make expansion");
-                        continue;
-                    };
-                    shell_recipes.push(recipe);
+                    }
+                    if !expanded.trim().is_empty() {
+                        shell_recipes.push(expanded);
+                    }
                 }
                 if one_shell {
                     shell_recipes = vec![shell_recipes.join("\n")];
                 }
                 for recipe in shell_recipes {
+                    if let Some(sub_targets) = simple_make_recursion(&recipe) {
+                        for sub_target in sub_targets.into_iter().rev() {
+                            stack.push((sub_target, false, level + 1));
+                        }
+                        continue;
+                    }
                     // Each ordinary recipe runs in its own shell. Never leak recipe cd state.
                     let previous = self.cwd.replace(invocation.cwd.clone());
                     self.analyze(&recipe, depth + 1);
@@ -257,12 +278,14 @@ fn parse_rules(
     text: &str,
     budget: &AnalysisBudget,
     rules: &mut BTreeMap<String, Rule>,
+    vars: &mut BTreeMap<String, MakeVar>,
     default_target: &mut Option<String>,
     retained_bytes: &mut usize,
 ) -> Result<(), &'static str> {
     let lines: Vec<_> = text.lines().collect();
     let mut index = 0;
     let mut capturing: Vec<String> = Vec::new();
+    let mut conditional_depth: usize = 0;
     while let Some(line) = lines.get(index) {
         if !budget.visit_node() {
             return Err("Makefile inspection budget exhausted");
@@ -309,6 +332,68 @@ fn parse_rules(
             continue;
         }
         capturing.clear();
+        let keyword = line.split_whitespace().next().unwrap_or("");
+        if matches!(keyword, "ifdef" | "ifndef" | "ifeq" | "ifneq") {
+            conditional_depth += 1;
+            continue;
+        }
+        if keyword == "endif" {
+            conditional_depth = conditional_depth.saturating_sub(1);
+            continue;
+        }
+        if keyword == "else" {
+            continue;
+        }
+        if let Some((name, op, raw_value)) = parse_var_assignment(line) {
+            if vars.len() < 256 {
+                let value = strip_make_comment(raw_value).trim();
+                let next = if conditional_depth > 0 {
+                    MakeVar::Unresolved
+                } else {
+                    match op {
+                        ":=" | "::=" => {
+                            let mut seen = BTreeSet::new();
+                            expand_make_value(value, vars, &mut seen, 0)
+                                .map_or(MakeVar::Unresolved, MakeVar::Literal)
+                        }
+                        "?=" => {
+                            if vars.contains_key(name) {
+                                continue;
+                            }
+                            classify_make_value(value)
+                        }
+                        "+=" => match vars.get(name) {
+                            Some(MakeVar::Literal(prev)) => match classify_make_value(value) {
+                                MakeVar::Literal(added) => {
+                                    let combined = if prev.is_empty() {
+                                        added
+                                    } else {
+                                        format!("{prev} {added}")
+                                    };
+                                    if combined.len() > 8192 {
+                                        MakeVar::Unresolved
+                                    } else {
+                                        MakeVar::Literal(combined)
+                                    }
+                                }
+                                MakeVar::Unresolved => MakeVar::Unresolved,
+                            },
+                            Some(MakeVar::Unresolved) => MakeVar::Unresolved,
+                            None => classify_make_value(value),
+                        },
+                        _ => classify_make_value(value),
+                    }
+                };
+                if let MakeVar::Literal(ref s) = next {
+                    *retained_bytes += name.len() + s.len();
+                    if *retained_bytes > 1024 * 1024 {
+                        return Err("Makefile rule storage limit reached");
+                    }
+                }
+                vars.insert(name.to_owned(), next);
+            }
+            continue;
+        }
         let Some((names, rest)) = line.split_once(':') else {
             continue;
         };
@@ -359,19 +444,220 @@ fn parse_rules(
     Ok(())
 }
 
-fn recipe_shell(recipe: &str) -> Option<String> {
-    let mut chars = recipe
-        .trim_start()
-        .trim_start_matches(['@', '-', '+'])
-        .chars();
-    let mut shell = String::new();
-    while let Some(character) = chars.next() {
-        if character == '$' && chars.next() != Some('$') {
+fn is_var_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn parse_var_assignment(line: &str) -> Option<(&str, &'static str, &str)> {
+    let line = line
+        .strip_prefix("export ")
+        .or_else(|| line.strip_prefix("override "))
+        .unwrap_or(line)
+        .trim_start();
+    let eq = line.find('=')?;
+    let before = &line[..eq];
+    let (lhs, op) = if let Some(prefix) = before.strip_suffix("::") {
+        (prefix, "::=")
+    } else if let Some(prefix) = before.strip_suffix(':') {
+        (prefix, ":=")
+    } else if let Some(prefix) = before.strip_suffix('?') {
+        (prefix, "?=")
+    } else if let Some(prefix) = before.strip_suffix('+') {
+        (prefix, "+=")
+    } else {
+        (before, "=")
+    };
+    let name = lhs.trim();
+    if !is_var_name(name) {
+        return None;
+    }
+    Some((name, op, &line[eq + 1..]))
+}
+
+fn strip_make_comment(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'#' && (i == 0 || bytes[i - 1] != b'\\') {
+            return &value[..i];
+        }
+    }
+    value
+}
+
+fn classify_make_value(value: &str) -> MakeVar {
+    if value.len() > 8192 {
+        return MakeVar::Unresolved;
+    }
+    // Reject Make functions like $(shell ...), $(wildcard ...), etc.
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if i + 1 >= bytes.len() {
+                return MakeVar::Unresolved;
+            }
+            match bytes[i + 1] {
+                b'$' => {
+                    i += 2;
+                    continue;
+                }
+                b'(' | b'{' => {
+                    let close = if bytes[i + 1] == b'(' { b')' } else { b'}' };
+                    let Some(end) = value[i + 2..].find(close as char) else {
+                        return MakeVar::Unresolved;
+                    };
+                    let inner = &value[i + 2..i + 2 + end];
+                    if !is_var_name(inner) {
+                        return MakeVar::Unresolved;
+                    }
+                    i = i + 2 + end + 1;
+                    continue;
+                }
+                _ => return MakeVar::Unresolved,
+            }
+        }
+        i += 1;
+    }
+    MakeVar::Literal(value.to_owned())
+}
+
+fn expand_make_value(
+    value: &str,
+    vars: &BTreeMap<String, MakeVar>,
+    seen: &mut BTreeSet<String>,
+    depth: usize,
+) -> Option<String> {
+    if depth > 8 || value.len() > 8192 {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            let ch = value[i..].chars().next()?;
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if i + 1 >= bytes.len() {
             return None;
         }
-        shell.push(character);
+        match bytes[i + 1] {
+            b'$' => {
+                out.push_str("$$");
+                i += 2;
+            }
+            b'(' | b'{' => {
+                let close = if bytes[i + 1] == b'(' { b')' } else { b'}' };
+                let end = value[i + 2..].find(close as char)?;
+                let name = &value[i + 2..i + 2 + end];
+                if !is_var_name(name) || !seen.insert(name.to_owned()) {
+                    return None;
+                }
+                let resolved = match vars.get(name) {
+                    Some(MakeVar::Literal(raw)) => expand_make_value(raw, vars, seen, depth + 1),
+                    _ => None,
+                };
+                seen.remove(name);
+                let resolved = resolved?;
+                if out.len() + resolved.len() > 8192 {
+                    return None;
+                }
+                out.push_str(&resolved);
+                i = i + 2 + end + 1;
+            }
+            _ => return None,
+        }
     }
-    Some(shell)
+    Some(out)
+}
+
+fn simple_make_recursion(recipe: &str) -> Option<Vec<String>> {
+    if recipe.contains([';', '|', '&', '>', '<', '`', '$', '\n', '"', '\'']) {
+        return None;
+    }
+    let mut parts = recipe.split_whitespace();
+    if parts.next()? != "make" {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for part in parts {
+        if part.starts_with('-') || part.contains('=') || !literal_name(part) {
+            return None;
+        }
+        targets.push(part.to_owned());
+    }
+    (!targets.is_empty()).then_some(targets)
+}
+
+fn recipe_shell(recipe: &str, vars: &BTreeMap<String, MakeVar>) -> (String, bool) {
+    let trimmed = recipe.trim_start().trim_start_matches(['@', '-', '+']);
+    let bytes = trimmed.as_bytes();
+    let mut shell = String::with_capacity(trimmed.len());
+    let mut had_unresolved = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            let ch = trimmed[i..].chars().next().expect("valid utf-8 boundary");
+            shell.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if i + 1 >= bytes.len() {
+            had_unresolved = true;
+            shell.push_str("${MAKE_UNRESOLVED}");
+            break;
+        }
+        match bytes[i + 1] {
+            b'$' => {
+                shell.push('$');
+                i += 2;
+            }
+            b'(' | b'{' => {
+                let close = if bytes[i + 1] == b'(' { b')' } else { b'}' };
+                if let Some(end) = trimmed[i + 2..].find(close as char) {
+                    let inner = &trimmed[i + 2..i + 2 + end];
+                    if is_var_name(inner) {
+                        let mut seen = BTreeSet::new();
+                        seen.insert(inner.to_owned());
+                        let resolved = match vars.get(inner) {
+                            Some(MakeVar::Literal(raw)) => {
+                                expand_make_value(raw, vars, &mut seen, 0)
+                            }
+                            _ => None,
+                        };
+                        if let Some(val) = resolved {
+                            // Convert any preserved $$ from variable values into literal $.
+                            shell.push_str(&val.replace("$$", "$"));
+                        } else {
+                            had_unresolved = true;
+                            shell.push_str("${");
+                            shell.push_str(inner);
+                            shell.push('}');
+                        }
+                    } else {
+                        had_unresolved = true;
+                        shell.push_str("${MAKE_UNRESOLVED}");
+                    }
+                    i = i + 2 + end + 1;
+                } else {
+                    had_unresolved = true;
+                    shell.push_str("${MAKE_UNRESOLVED}");
+                    break;
+                }
+            }
+            _ => {
+                had_unresolved = true;
+                shell.push_str("${MAKE_UNRESOLVED}");
+                i += 2;
+            }
+        }
+    }
+    (shell, had_unresolved)
 }
 
 #[cfg(test)]
@@ -579,5 +865,63 @@ mod tests {
                 .iter()
                 .any(|reason| reason.contains("storage limit"))
         );
+    }
+
+    #[test]
+    fn simple_variables_and_recursive_make_are_resolved_for_analysis() {
+        let files = [(
+            "Makefile",
+            "CARGO ?= cargo\nFLAGS := -rf\nFLAGS += /\nDEL = rm $(FLAGS)\n\n\
+             build:\n\t$(CARGO) build -p distill-cli\n\n\
+             test: build\n\t$(CARGO) test --workspace\n\t@$(MAKE) danger\n\n\
+             danger:\n\t$(DEL)\n",
+        )];
+        let report = fixture(&files, "make test");
+        assert_eq!(
+            report.impact_severity,
+            Some(Severity::Critical),
+            "findings: {:?}, unknowns: {:?}",
+            report.findings,
+            report.unknowns
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "delete.filesystem-root"),
+            "expected recursive $(MAKE) and variable expansion to reach rm -rf /: {:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn conditional_and_cyclic_variables_stay_unresolved_without_skipping_command() {
+        let files = [(
+            "Makefile",
+            "A = $(B)\nB = $(A)\nifdef PROD\nCMD = echo safe\nendif\n\
+             loop:\n\t$(A)\n\
+             cond:\n\t$(CMD)\n\
+             shell_var:\n\tTARGET = $(shell touch must-not-execute)\n\trm -rf / $(TARGET)\n",
+        )];
+        for target in ["make loop", "make cond"] {
+            let report = fixture(&files, target);
+            assert!(
+                report
+                    .unknowns
+                    .iter()
+                    .any(|u| u.contains("unresolved Make expansion")),
+                "{target}: {:?}",
+                report.unknowns
+            );
+            assert_eq!(report.severity, Severity::High, "{target}");
+        }
+        let critical = fixture(
+            &[(
+                "Makefile",
+                "TARGET = $(shell touch must-not-execute)\nall:\n\trm -rf / $(TARGET)\n",
+            )],
+            "make all",
+        );
+        assert_eq!(critical.impact_severity, Some(Severity::Critical));
     }
 }

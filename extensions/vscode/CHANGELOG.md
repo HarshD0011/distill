@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.19
+
+- Show the full command directly when expanding a trace row in the sidebar (keeping technical context behind **More details**).
+- Add first-party static analysis support for the `distill` CLI itself (`doctor`, `analyze`, `setup`, `service`, `run`, and policy-mutation protections).
+- Add simple Makefile variable (`=`, `:=`, `?=`, `+=`) and recursive `$(MAKE)` resolution so targets like `make test` and `make build` inspect their underlying commands.
+- Expand shell static analysis with `grep`/`egrep`/`fgrep` read profiles, bounded `if`/`for` loop variable resolution, `SAFE` handling for pure `--help`/`--version` flags on semantic CLIs (`kubectl`, `terraform`, `aws`, `gcloud`, `az`, `pulumi`), and `CRITICAL` detection for `eval`/`sh -c` over downloaded command substitutions.
+- Refine model-advice severity prompts (`decisions-3` / `severity-4`) to treat bare installed CLI `--help`/`--version` queries as `SAFE` while keeping path-invoked scripts with missing source at `HIGH`.
+
 ## 0.5.18
 
 - Automatically install and expose the bundled `distill` CLI on VS Code integrated terminal `PATH` and `~/.local/bin/distill` (without overwriting existing user-managed binaries).

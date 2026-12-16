@@ -67,6 +67,7 @@ distill_complete_architecture.md
 # Local design and working notes
 /design.md
 /modified.md
+*.local.md
 
 # Fuzz build output and transient crash artifacts
 /fuzz/target/

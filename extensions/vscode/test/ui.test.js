@@ -50,15 +50,22 @@ test('a model response ahead of its snapshot cannot leave command details perman
   assert.doesNotMatch(ui.elements.get('commands').textContent, /Loading command details/);
 });
 
-test('expanded rows keep the full command and technical context behind More details', () => {
+test('expanded rows show the full command directly and keep technical context behind More details', () => {
   const ui = app(); ui.receive(snapshot);
-  const row = ui.elements.get('commands').children[0]; row.open = true; row.dispatch('toggle'); ui.receive(detail);
+  const row = ui.elements.get('commands').children[0]; row.open = true; row.dispatch('toggle');
+  const loadingSection = ui.elements.get('commands').children[0].children[1];
+  const loadingFull = loadingSection.children.find(child => child.className === 'command-full');
+  assert.ok(loadingFull);
+  assert.equal(loadingFull.textContent, 'echo one\necho two');
+  ui.receive(detail);
   const section = ui.elements.get('commands').children[0].children[1];
-  assert.ok(!section.children.some(child => child.className === 'command-full'));
+  const full = section.children.find(child => child.className === 'command-full');
+  assert.ok(full);
+  assert.equal(full.textContent, 'echo one\necho two');
   const more = section.children.find(child => child.tagName === 'details' && child.children[0].textContent === 'More details');
   assert.ok(more); assert.ok(!more.open);
   assert.match(more.textContent, /Analysis.*Directory.*Shell.*Time/);
-  assert.ok(more.children.some(child => child.className === 'command-full'));
+  assert.ok(!more.children.some(child => child.className === 'command-full'));
   assert.match(section.children.find(child => child.className === 'metadata').textContent, /Decision.*allow.*Status.*completed/);
 });
 

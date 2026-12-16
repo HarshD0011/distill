@@ -40,7 +40,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .severity-unknown { color: var(--vscode-descriptionForeground); }
 .command-details { padding: 6px 8px 12px; font-size: 11px; }
 pre { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; line-height: 1.5; tab-size: 2; }
-.command-full { background: var(--vscode-textCodeBlock-background); padding: 8px; }
+.command-full { background: var(--vscode-textCodeBlock-background); padding: 8px; border-radius: 3px; }
 .reason { margin: 8px 0; overflow-wrap: anywhere; }
 .analysis-gaps { padding-left: 18px; overflow-wrap: anywhere; line-height: 1.5; }
 .metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 12px; }

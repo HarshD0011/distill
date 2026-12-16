@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { API_MODES, PRESETS, readRouterSettings } = require('../src/router');
-const { FIELDS, validateForm } = require('../src/settings');
+const { FIELDS, formValues, validateForm } = require('../src/settings');
 const { MODEL_OPTIONS } = require('../src/models');
 const { RouterCredentials } = require('../src/credentials');
 const { app } = require('./helpers/webview');
@@ -93,4 +93,47 @@ test('changing API presets keeps saved credentials bound to their original endpo
   await credentials.save(decisions, 'fixture-decisions-key');
   assert.equal((await credentials.handoff(chat)).key, 'fixture-chat-key');
   assert.equal((await credentials.handoff(decisions)).key, 'fixture-decisions-key');
+});
+
+test('fresh OpenAI settings default to Decisions, provider switch updates API mode and model list, and script excerpts unlock other OpenAI models', () => {
+  const fresh = formValues(settings());
+  assert.equal(fresh.apiMode, 'decisions');
+  const freshWithScripts = formValues(settings({ 'llm.sendScriptContents': true }));
+  assert.equal(freshWithScripts.apiMode, 'provider_default');
+
+  const view = form(fresh);
+  assert.equal(view.field('apiMode').value, 'decisions');
+  assert.equal(view.field('model').disabled, true);
+  assert.deepEqual(
+    view.field('apiMode').children.map(option => option.value),
+    ['decisions', 'provider_default'],
+  );
+
+  // Checking Include inspected script excerpts switches OpenAI from Decisions to Chat Completions and unlocks all OpenAI models.
+  view.field('sendScriptContents').checked = true;
+  view.field('sendScriptContents').dispatch('change');
+  assert.equal(view.field('apiMode').value, 'provider_default');
+  assert.equal(view.field('model').disabled, false);
+  assert.ok(view.field('model').children.some(option => option.value === 'gpt-6.1-sol'));
+  view.choose('model', 'gpt-6.1-sol');
+  const savedOpenai = view.save().values;
+  assert.equal(savedOpenai.apiMode, 'provider_default');
+  assert.equal(savedOpenai.model, 'gpt-6.1-sol');
+  assert.equal(savedOpenai.sendScriptContents, true);
+
+  // Switching to Gemini updates API mode label and model list to Gemini models.
+  view.choose('provider', 'gemini');
+  assert.equal(view.field('apiMode').value, 'provider_default');
+  assert.equal(view.field('apiMode').disabled, true);
+  assert.equal(view.field('apiMode').children.length, 1);
+  assert.match(view.field('apiMode').children[0].textContent, /Gemini/);
+  assert.equal(view.field('model').disabled, false);
+  assert.ok(view.field('model').children.some(option => option.value === 'gemini-3.8-flash'));
+
+  // Switching to Claude updates API mode label and model list to Claude models.
+  view.choose('provider', 'claude');
+  assert.equal(view.field('apiMode').value, 'provider_default');
+  assert.equal(view.field('apiMode').disabled, true);
+  assert.match(view.field('apiMode').children[0].textContent, /Anthropic Messages API/);
+  assert.ok(view.field('model').children.some(option => option.value === 'claude-sonnet-5-5'));
 });

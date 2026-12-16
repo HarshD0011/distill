@@ -10,7 +10,37 @@ let activeApiMode;
 const connectionDrafts = new Map();
 const apiDrafts = new Map();
 const CUSTOM_MODEL = '__custom__';
+const API_MODE_OPTIONS = {
+  openai_compatible: [
+    { value: 'decisions', label: 'OpenAI Decisions (GPT-6 Luna)' },
+    { value: 'provider_default', label: 'OpenAI Chat Completions' },
+  ],
+  gemini: [
+    { value: 'provider_default', label: 'Google Gemini Native API (generateContent)' },
+  ],
+  claude: [
+    { value: 'provider_default', label: 'Anthropic Messages API' },
+  ],
+  llama_cpp: [
+    { value: 'provider_default', label: 'llama.cpp OpenAI-compatible Chat API' },
+  ],
+  vllm: [
+    { value: 'provider_default', label: 'vLLM OpenAI-compatible Chat API' },
+  ],
+};
 const isDecisions = () => get('provider').value === 'openai_compatible' && get('apiMode').value === 'decisions';
+function defaultApiMode(provider = get('provider').value) {
+  return provider === 'openai_compatible' && !get('sendScriptContents').checked ? 'decisions' : 'provider_default';
+}
+function populateApiModes(provider, selectedMode) {
+  const modes = API_MODE_OPTIONS[provider] || [{ value: 'provider_default', label: 'Provider default API' }];
+  const option = (value, label) => { const element = document.createElement('option'); element.value = value; element.textContent = label; return element; };
+  get('apiMode').replaceChildren(...modes.map(mode => option(mode.value, mode.label)));
+  const resolved = modes.some(mode => mode.value === selectedMode) ? selectedMode : modes[0].value;
+  get('apiMode').value = resolved;
+  get('apiMode').disabled = modes.length <= 1;
+  activeApiMode = resolved;
+}
 function modelValue() { return get('model').value === CUSTOM_MODEL ? get('customModel').value : get('model').value; }
 function values() { return Object.fromEntries(fieldNames.map(name => [name, name === 'model' ? modelValue() : ['enabled', 'sendScriptContents', 'criticalDescriptions'].includes(name) ? get(name).checked : ['maxOutputTokens', 'deadlineMs', 'backgroundDeadlineMs', 'batchWindowMs'].includes(name) ? Number(get(name).value) : get(name).value])); }
 function updateCustomModel() {
@@ -30,7 +60,7 @@ function populateModels(model) {
       ...(selected === 'gpt-6-luna' ? [] : [option(selected, `Unsupported saved model: ${selected}`)]));
     get('model').value = selected;
     get('customModel').value = '';
-    get('model-hint').textContent = 'Decisions currently supports GPT-6 Luna only.';
+    get('model-hint').textContent = 'Decisions uses GPT-6 Luna only. Switch API mode to OpenAI Chat Completions or check "Include inspected script excerpts" to choose other OpenAI models.';
     updateCustomModel();
     return;
   }
@@ -46,15 +76,15 @@ function populateModels(model) {
   updateCustomModel();
 }
 function updateProvider() {
-  const preset = presets[get('provider').value] || {};
-  get('apiMode').disabled = get('provider').value !== 'openai_compatible';
-  if (get('apiMode').disabled) get('apiMode').value = 'provider_default';
+  const provider = get('provider').value;
+  const preset = presets[provider] || {};
+  populateApiModes(provider, get('apiMode').value);
   const decisions = isDecisions();
-  const reasoningSupported = !decisions && !['gemini', 'claude'].includes(get('provider').value);
+  const reasoningSupported = !decisions && !['gemini', 'claude'].includes(provider);
   get('reasoningEffort').disabled = !reasoningSupported;
   if (!reasoningSupported && !decisions) get('reasoningEffort').value = 'provider_default';
   get('reasoning-hint').textContent = decisions ? 'Not used by Decisions. No reasoning-effort parameter is sent.' : reasoningSupported ? 'None disables reasoning on supported models. Provider default leaves the model’s own setting unchanged; it does not necessarily turn reasoning off.' : 'This provider uses its default reasoning settings.';
-  get('api-hint').textContent = decisions ? 'Typed severity classifications with GPT-6 Luna. Reasoning effort and output-token limits are not sent. Static review requirements stay in force.' : get('provider').value === 'openai_compatible' ? 'Uses Chat Completions. Choose Decisions for typed severity classifications, or set Reasoning effort to None on a supported chat model.' : 'Uses the selected provider’s native API. Decisions is available with OpenAI / compatible API only.';
+  get('api-hint').textContent = decisions ? 'Typed severity classifications with GPT-6 Luna. Reasoning effort and output-token limits are not sent. Static review requirements stay in force.' : provider === 'openai_compatible' ? 'Uses OpenAI Chat Completions with all available OpenAI models. Choose Decisions for typed severity classifications with GPT-6 Luna.' : `Uses ${API_MODE_OPTIONS[provider]?.[0]?.label || 'the selected provider’s native API'}. Decisions is available with OpenAI / compatible API only.`;
   get('model').disabled = decisions;
   get('maxOutputTokens').disabled = decisions;
   get('reviewFormat').disabled = decisions;
@@ -146,8 +176,8 @@ function defaultDraft(apiMode = 'provider_default') {
   return { apiMode, model: apiMode === 'decisions' ? 'gpt-6-luna' : '', endpoint: '', reasoningEffort: 'provider_default', reviewFormat: 'severity', maxOutputTokens: '512' };
 }
 function restoreDraft(draft) {
-  for (const name of ['apiMode', 'endpoint', 'reasoningEffort', 'reviewFormat', 'maxOutputTokens']) get(name).value = draft[name];
-  activeApiMode = draft.apiMode;
+  populateApiModes(get('provider').value, draft.apiMode);
+  for (const name of ['endpoint', 'reasoningEffort', 'reviewFormat', 'maxOutputTokens']) get(name).value = draft[name];
   populateModels(draft.model);
 }
 get('provider').addEventListener('change', () => {
@@ -157,7 +187,7 @@ get('provider').addEventListener('change', () => {
     if (activeProvider === 'openai_compatible') apiDrafts.set(activeApiMode, draft);
   }
   activeProvider = get('provider').value;
-  restoreDraft(connectionDrafts.get(activeProvider) || defaultDraft());
+  restoreDraft(connectionDrafts.get(activeProvider) || defaultDraft(defaultApiMode(activeProvider)));
   connectionChanged();
 });
 get('apiMode').addEventListener('change', () => {
@@ -165,6 +195,14 @@ get('apiMode').addEventListener('change', () => {
   apiDrafts.set(activeApiMode, captureDraft(activeApiMode));
   restoreDraft(apiDrafts.get(selected) || defaultDraft(selected));
   connectionChanged();
+});
+get('sendScriptContents').addEventListener('change', () => {
+  if (get('provider').value !== 'openai_compatible') return;
+  if (get('sendScriptContents').checked && get('apiMode').value === 'decisions') {
+    apiDrafts.set(activeApiMode, captureDraft(activeApiMode));
+    restoreDraft(apiDrafts.get('provider_default') || defaultDraft('provider_default'));
+    connectionChanged();
+  }
 });
 for (const name of ['endpoint', 'apiKeyEnv', 'customApiKeyEnv']) get(name).addEventListener('change', connectionChanged);
 get('model').addEventListener('change', updateCustomModel);
@@ -202,7 +240,7 @@ window.addEventListener('message', ({ data }) => {
       else field.value = String(data.values[name]);
     }
     activeProvider = data.values.provider;
-    activeApiMode = data.values.apiMode || 'provider_default';
+    populateApiModes(activeProvider, data.values.apiMode || defaultApiMode(activeProvider));
     connectionDrafts.clear();
     apiDrafts.clear();
     populateModels(data.values.model);

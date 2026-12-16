@@ -157,6 +157,7 @@ impl Analyzer<'_> {
             }
             "pipeline" => {
                 let cwd = self.cwd.clone();
+                let cwd_mutations = self.cwd_mutations;
                 let stages = children(node);
                 let mut remote_stream = false;
                 for stage in stages {
@@ -173,16 +174,18 @@ impl Analyzer<'_> {
                     self.print_outputs.clear();
                 }
                 self.cwd = cwd;
+                self.cwd_mutations = cwd_mutations;
                 self.stream_secret = false;
             }
             "program" | "list" => {
                 let mut previous_end = node.start_byte();
+                let cwd_mutations_start = self.cwd_mutations;
                 for child in children(node) {
                     let separator = &source[previous_end..child.start_byte()];
                     if !separator.contains("&&") {
                         self.print_outputs.clear();
                     }
-                    if separator.contains("||") {
+                    if separator.contains("||") && self.cwd_mutations != cwd_mutations_start {
                         self.cwd = None;
                         self.context_partial = true;
                         self.unknown(
@@ -203,11 +206,43 @@ impl Analyzer<'_> {
             }
             "subshell" => {
                 let cwd = self.cwd.clone();
+                let cwd_mutations = self.cwd_mutations;
                 for child in children(node) {
                     self.walk_shell(child, source, depth, ast_depth + 1);
                 }
                 self.cwd = cwd;
+                self.cwd_mutations = cwd_mutations;
                 self.print_outputs.clear();
+            }
+            "negated_command" | "compound_statement" | "elif_clause" | "else_clause"
+            | "do_group" => {
+                for child in children(node) {
+                    self.walk_shell(child, source, depth, ast_depth + 1);
+                }
+            }
+            "test_command" => {
+                self.walk_test_command(node, source, depth, ast_depth + 1);
+            }
+            "if_statement" => {
+                let cwd_before = self.cwd.clone();
+                let cwd_mutations_before = self.cwd_mutations;
+                for child in children(node) {
+                    if matches!(child.kind(), "elif_clause" | "else_clause") {
+                        self.cwd = cwd_before.clone();
+                    }
+                    self.walk_shell(child, source, depth, ast_depth + 1);
+                }
+                if self.cwd_mutations == cwd_mutations_before {
+                    self.cwd = cwd_before;
+                } else {
+                    self.cwd = None;
+                    self.context_partial = true;
+                    self.unknown("Conditional branch has an unresolved working directory");
+                }
+                self.print_outputs.clear();
+            }
+            "for_statement" => {
+                self.walk_for_statement(node, source, depth, ast_depth + 1);
             }
             _ => {
                 self.syntax_partial = true;
@@ -221,6 +256,135 @@ impl Analyzer<'_> {
                 self.print_outputs.clear();
             }
         }
+    }
+
+    fn walk_test_command(&mut self, node: Node<'_>, source: &str, depth: usize, ast_depth: usize) {
+        let mut has_dynamic_arith = false;
+        self.inspect_test_children(node, source, depth, ast_depth, &mut has_dynamic_arith);
+        if has_dynamic_arith {
+            self.syntax_partial = true;
+            self.unknown("Test expression uses dynamic arithmetic evaluation");
+        } else {
+            self.raise(Severity::Safe);
+        }
+    }
+
+    fn inspect_test_children(
+        &mut self,
+        node: Node<'_>,
+        source: &str,
+        depth: usize,
+        ast_depth: usize,
+        has_dynamic_arith: &mut bool,
+    ) {
+        if !self.within_budget() || ast_depth > 64 {
+            return;
+        }
+        for child in children(node) {
+            match child.kind() {
+                "command_substitution" | "process_substitution" => {
+                    let cwd = self.cwd.clone();
+                    let cwd_mutations = self.cwd_mutations;
+                    for nested in children(child) {
+                        self.walk_shell(nested, source, depth + 1, ast_depth + 1);
+                    }
+                    self.cwd = cwd;
+                    self.cwd_mutations = cwd_mutations;
+                }
+                "arithmetic_expansion" | "subscript" => {
+                    *has_dynamic_arith = true;
+                    self.inspect_test_children(
+                        child,
+                        source,
+                        depth,
+                        ast_depth + 1,
+                        has_dynamic_arith,
+                    );
+                }
+                _ => {
+                    self.inspect_test_children(
+                        child,
+                        source,
+                        depth,
+                        ast_depth + 1,
+                        has_dynamic_arith,
+                    );
+                }
+            }
+        }
+    }
+
+    fn walk_for_statement(&mut self, node: Node<'_>, source: &str, depth: usize, ast_depth: usize) {
+        let var_node = node.child_by_field_name("variable");
+        let body_node = node.child_by_field_name("body");
+        let value_nodes: Vec<Node<'_>> = children(node)
+            .into_iter()
+            .filter(|child| {
+                Some(child.id()) != var_node.map(|n| n.id())
+                    && Some(child.id()) != body_node.map(|n| n.id())
+                    && child.kind() != "comment"
+            })
+            .collect();
+        for value in &value_nodes {
+            self.heredoc_expansions(*value, source, depth, ast_depth + 1);
+            self.process_substitutions(*value, source, depth, ast_depth + 1);
+        }
+        let Some(body) = body_node else {
+            self.syntax_partial = true;
+            self.unknown("Unsupported shell construct: for_statement");
+            return;
+        };
+        let cwd_before = self.cwd.clone();
+        let cwd_mutations_before = self.cwd_mutations;
+        let var_name = var_node.map(|n| text(n, source));
+        let static_values = var_name
+            .filter(|name| !body_mutates_var(body, source, name))
+            .filter(|_| !value_nodes.is_empty() && value_nodes.len() <= 16)
+            .and_then(|_| {
+                let mut words = Vec::with_capacity(value_nodes.len());
+                for value in &value_nodes {
+                    let tokens = lex(text(*value, source)).ok()?;
+                    if tokens.len() != 1 {
+                        return None;
+                    }
+                    let Token::Word(mut word) = tokens.into_iter().next()? else {
+                        return None;
+                    };
+                    if !self.loop_vars.is_empty() {
+                        resolve_loop_word(&mut word, &self.loop_vars);
+                    }
+                    if word.dynamic
+                        || !word.substitutions.is_empty()
+                        || word.text.contains(['*', '?', '['])
+                    {
+                        return None;
+                    }
+                    words.push(word);
+                }
+                Some(words)
+            });
+        if let (Some(name), Some(values)) = (var_name, static_values) {
+            for val in values {
+                if !self.within_budget() {
+                    break;
+                }
+                self.loop_vars.push((name.to_owned(), val));
+                self.walk_shell(body, source, depth, ast_depth + 1);
+                self.loop_vars.pop();
+            }
+        } else {
+            self.context_partial = true;
+            self.unknown("Loop values are unresolved");
+            self.walk_shell(body, source, depth, ast_depth + 1);
+        }
+        if self.cwd_mutations == cwd_mutations_before {
+            self.cwd = cwd_before;
+        } else {
+            self.cwd = None;
+            self.context_partial = true;
+            self.unknown("Loop body has an unresolved working directory");
+        }
+        self.print_outputs.clear();
     }
 
     fn heredoc_expansions(&mut self, node: Node<'_>, source: &str, depth: usize, ast_depth: usize) {
@@ -259,7 +423,7 @@ impl Analyzer<'_> {
         }
         let decoded =
             String::from_utf8(raw).expect("masking complete syntax nodes preserves UTF-8");
-        let tokens = match lex(&decoded) {
+        let mut tokens = match lex(&decoded) {
             Ok(tokens) => tokens,
             Err(error) => {
                 self.syntax_partial = true;
@@ -267,6 +431,13 @@ impl Analyzer<'_> {
                 return;
             }
         };
+        if !self.loop_vars.is_empty() {
+            for token in &mut tokens {
+                if let Token::Word(word) = token {
+                    resolve_loop_word(word, &self.loop_vars);
+                }
+            }
+        }
         if tokens.iter().any(|token| matches!(token, Token::Op(_))) {
             self.syntax_partial = true;
             self.unknown("Shell word requires unsupported expansion semantics");
@@ -507,6 +678,71 @@ fn command_graph(root: Node<'_>, source: &str) -> distill_core::CommandGraph {
         pending.extend(children(node).into_iter().rev().map(|child| (child, next)));
     }
     graph
+}
+
+fn body_mutates_var(node: Node<'_>, source: &str, var_name: &str) -> bool {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if current.kind() == "variable_assignment"
+            && current
+                .child_by_field_name("name")
+                .is_some_and(|name| text(name, source) == var_name)
+        {
+            return true;
+        }
+        stack.extend(children(current));
+    }
+    false
+}
+
+fn resolve_loop_word(word: &mut Word, loop_vars: &[(String, Word)]) {
+    if !word.dynamic || !word.substitutions.is_empty() {
+        return;
+    }
+    for (name, val) in loop_vars.iter().rev() {
+        if word.text == format!("${name}") || word.text == format!("${{{name}}}") {
+            *word = val.clone();
+            return;
+        }
+    }
+    let bytes = word.text.as_bytes();
+    let mut out = String::with_capacity(word.text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            let ch = word.text[i..].chars().next().expect("valid utf-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let rest = &word.text[i + 1..];
+        let (var_name, consumed) = if let Some(after_brace) = rest.strip_prefix('{') {
+            let Some(end) = after_brace.find('}') else {
+                return;
+            };
+            let name = &after_brace[..end];
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return;
+            }
+            (name, 1 + 1 + end + 1)
+        } else {
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if len == 0 {
+                return;
+            }
+            (&rest[..len], 1 + len)
+        };
+        let Some((_, val)) = loop_vars.iter().rev().find(|(k, _)| k == var_name) else {
+            return;
+        };
+        out.push_str(&val.text);
+        i += consumed;
+    }
+    word.text = out;
+    word.dynamic = false;
 }
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {

@@ -36,10 +36,12 @@ function commandDetails(session, entry) {
   const key = keyFor(session.key, entry.id);
   const detail = detailsCache.get(key);
   if (!detail || detail.version !== entry.version) {
+    if (entry.command) section.append(node('pre', entry.command, 'command-full'));
     section.append(node('p', 'Loading command details…', 'muted'));
     loadDetails(session, entry);
     return section;
   }
+  section.append(node('pre', detail.command, 'command-full'));
   section.append(node('p', detail.reason, 'reason'));
   if (detail.assessmentState === 'unknown') section.append(node('p', 'The analyzer could not establish an impact rating.', 'muted'));
   if (detail.assessmentState === 'advisory') section.append(node('p', 'Rating from model advice. Approval still required.', 'muted'));
@@ -93,7 +95,6 @@ function commandDetails(session, entry) {
   section.append(output);
   const advanced = node('details', null, 'provenance');
   advanced.append(node('summary', 'More details'));
-  advanced.append(node('pre', detail.command, 'command-full'));
   const context = node('dl', null, 'metadata');
   for (const [label, value] of [
     ['Analysis', detail.coverage.replace(/_/g, ' ')], ['Approval risk', detail.approvalRisk],

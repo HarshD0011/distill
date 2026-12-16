@@ -14,7 +14,7 @@ members = [
 version = "0.5.14"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/harshdhiman/distill"
+repository = "https://github.com/HarshD0011/distill"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
