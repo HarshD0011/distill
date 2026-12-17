@@ -184,8 +184,8 @@ def main(binary: str) -> None:
         fixture("~/code/hello.js", 'require("fs").readFileSync("data.txt");\n')
         check("quoted cd tilde is literal", "cd '~/code'; node hello.js", "high", "source.file-read")
         check("shell line continuation", "no\\\nde -e 'console.log(1)'", "low")
-        check("untrusted Node executable", "/tmp/untrusted/node -e 'console.log(1)'", "high")
-        check("untrusted Python executable", "/tmp/untrusted/python3 -c 'print(1)'", "high")
+        check("untrusted Node executable", f"{root}/untrusted/node -e 'console.log(1)'", "high")
+        check("untrusted Python executable", f"{root}/untrusted/python3 -c 'print(1)'", "high")
 
         go_source = 'package main\nimport "fmt"\nfunc main() {\n    fmt.Println("hello")\n}\n'
         go = fixture("hello.go", go_source)

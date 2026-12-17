@@ -7,7 +7,7 @@ function run(argv) {
     var data = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)));
     var app = $.NSApplication.sharedApplication;
     app.setActivationPolicy(1); // Accessory application: no temporary Dock icon.
-    app.finishLaunching;
+    Reflect.get(app, 'finishLaunching');
     var alert = $.NSAlert.alloc.init;
     alert.messageText = 'Allow this critical command?';
     var reason = String(data.reason || 'Distill marked this command as critical.');
@@ -108,7 +108,7 @@ function run(argv) {
         details.scroll.hidden = !expanded;
         details.scroll.setFrame($.NSMakeRect(0, 0, width, detailsHeight));
         disclosure.state = expanded ? 1 : 0;
-        alert.layout;
+        Reflect.get(alert, 'layout');
         // Keep consent explicit after every relayout, including disclosure toggles.
         block.keyEquivalent = '\u001b';
         allow.keyEquivalent = '';
@@ -158,9 +158,9 @@ function run(argv) {
     window.level = 8;
     window.collectionBehavior = 1 | 256;
     window.hidesOnDeactivate = false;
-    window.center;
+    Reflect.get(window, 'center');
     app.activateIgnoringOtherApps(true);
     window.makeKeyAndOrderFront(null);
-    window.orderFrontRegardless;
+    Reflect.get(window, 'orderFrontRegardless');
     return Number(alert.runModal) === 1001 ? 'DISTILL_APPROVED_ONCE' : 'DISTILL_DENIED';
 }

@@ -47,7 +47,7 @@ async function connectBroker(roots, binary = '', clientId = defaultClientId, lea
     throw new Error('VS Code did not expose its main process ID (VSCODE_PID). Temporary traces require desktop VS Code.');
   }
   const ownerIdentity = processIdentity(ownerPid);
-  roots = [...new Set(roots.map(root => fs.realpathSync(root)))].sort();
+  roots = [...new Set(roots.map(root => fs.realpathSync(root)))].sort((a, b) => a.localeCompare(b));
   const directory = traceDirectory();
   secureDirectory(directory);
   const file = endpointPath(directory, ownerPid, ownerIdentity, roots);

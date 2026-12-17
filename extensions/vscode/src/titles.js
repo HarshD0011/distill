@@ -24,7 +24,7 @@ class SessionTitles {
       file = await fs.open(this.file, constants.O_RDONLY | (constants.O_NONBLOCK || 0));
       const stat = await file.stat();
       if (!stat.isFile()) return;
-      const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.size}:${[...wanted].sort().join(',')}`;
+      const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.size}:${[...wanted].sort((a, b) => a.localeCompare(b)).join(',')}`;
       if (stamp === this.stamp) return;
       const offset = Math.max(0, stat.size - MAX_INDEX_BYTES);
       const bytes = Buffer.alloc(Math.min(stat.size, MAX_INDEX_BYTES));

@@ -1,6 +1,7 @@
 'use strict';
 // Replays hook JSON only. No candidate command, including deletion, is executed.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
@@ -9,7 +10,7 @@ const { processIdentity, endpointPath, readEndpoint, rpc } = require('../extensi
 const binary = path.resolve(process.argv[2] || 'target/debug/distill');
 const extensionCheck = process.argv.includes('--extension-check');
 async function main() {
-  const directory = fs.realpathSync(fs.mkdtempSync('/tmp/distill-label-audit-'));
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'distill-label-audit-')));
   const policy = path.join(directory, 'policy.toml');
   const key = path.join(directory, 'key');
   fs.writeFileSync(key, crypto.randomBytes(32), {mode:0o600});
