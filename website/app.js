@@ -243,7 +243,7 @@ function initCommandStory() {
     logoIntroFinished.then(() => {
       playSequence();
       renderScroll();
-    });
+    }).catch(() => {});
   } else {
     playSequence();
   }

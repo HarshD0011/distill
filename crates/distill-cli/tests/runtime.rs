@@ -444,3 +444,187 @@ fn sandbox_enforces_writes_and_clears_inherited_secrets() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("must-not-leak"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn uninstall_dry_run_preserves_files_and_real_uninstall_removes_everything() {
+    let root = fixture();
+    let home = root.join("home");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+
+    // Seed user setup for Codex, Claude, and Antigravity (global + plugin).
+    for args in [
+        vec!["setup", "codex"],
+        vec!["setup", "claude"],
+        vec!["setup", "agy"],
+        vec!["setup", "agy", "--scope", "plugin"],
+    ] {
+        let out = cli(&root).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Add unrelated user hooks and settings that uninstall must preserve.
+    let codex_file = home.join(".codex/hooks.json");
+    let mut codex: Value = serde_json::from_slice(&fs::read(&codex_file).unwrap()).unwrap();
+    codex["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "matcher": "Bash",
+            "hooks": [{"type": "command", "command": "custom-audit-hook"}]
+        }));
+    fs::write(&codex_file, serde_json::to_vec_pretty(&codex).unwrap()).unwrap();
+
+    let claude_file = home.join(".claude/settings.json");
+    let mut claude: Value = serde_json::from_slice(&fs::read(&claude_file).unwrap()).unwrap();
+    claude["theme"] = serde_json::json!("dark");
+    fs::write(&claude_file, serde_json::to_vec_pretty(&claude).unwrap()).unwrap();
+
+    let agy_file = home.join(".gemini/config/hooks.json");
+    let mut agy: Value = serde_json::from_slice(&fs::read(&agy_file).unwrap()).unwrap();
+    agy["other_plugin"] = serde_json::json!({"enabled": true});
+    fs::write(&agy_file, serde_json::to_vec_pretty(&agy).unwrap()).unwrap();
+
+    // Add workspace hooks for Codex + Antigravity.
+    fs::create_dir_all(workspace.join(".codex")).unwrap();
+    fs::write(
+        workspace.join(".codex/hooks.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "statusMessage": "Distill for Codex", "command": "'/tmp/distill' hook codex"},
+                        {"type": "command", "command": "keep-workspace-hook"}
+                    ]
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(workspace.join(".agents")).unwrap();
+    fs::write(
+        workspace.join(".agents/hooks.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "distill": {"enabled": true},
+            "keep": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Create local binaries, storage, temp trace dir, and a fake extension folder.
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    fs::write(home.join(".local/bin/distill"), b"bin").unwrap();
+    fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+    fs::write(home.join(".cargo/bin/distill"), b"bin").unwrap();
+    fs::write(home.join(".cargo/bin/distill-service"), b"bin").unwrap();
+
+    let storage_base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    };
+    let storage = storage_base.join("Code/User/globalStorage/harshdhiman.distill-trace/cli");
+    fs::create_dir_all(&storage).unwrap();
+    fs::write(storage.join("distill"), b"bin").unwrap();
+
+    if cfg!(target_os = "macos") {
+        fs::create_dir_all(home.join("Library/Application Support/distill")).unwrap();
+    }
+
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in home.to_string_lossy().as_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let trace_dir = std::env::temp_dir().join(format!("distill-vscode-{hash:016x}"));
+    fs::create_dir_all(&trace_dir).unwrap();
+    fs::write(trace_dir.join("endpoint.json"), b"{}").unwrap();
+
+    fs::create_dir_all(home.join(".vscode/extensions/harshdhiman.distill-trace-0.5.20")).unwrap();
+
+    // 1) --check previews removals without deleting or editing anything.
+    let preview = cli(&root)
+        .env("PATH", "")
+        .args(["uninstall", "--check", "--workspace-root"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview_json: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(preview_json["check"], true);
+    assert!(home.join(".config/distill").exists());
+    assert!(home.join(".local/bin/distill").exists());
+    assert!(trace_dir.exists());
+
+    // 2) Real uninstall cleans everything Distill owns while leaving unrelated settings intact.
+    let output = cli(&root)
+        .env("PATH", "")
+        .args(["uninstall", "--workspace-root"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["check"], false);
+    assert!(!home.join(".config/distill").exists());
+    if cfg!(target_os = "macos") {
+        assert!(!home.join("Library/Application Support/distill").exists());
+    }
+    assert!(!home.join(".local/bin/distill").exists());
+    assert!(!home.join(".cargo/bin/distill").exists());
+    assert!(!home.join(".cargo/bin/distill-service").exists());
+    assert!(!home.join(".gemini/config/plugins/distill").exists());
+    assert!(
+        !storage_base
+            .join("Code/User/globalStorage/harshdhiman.distill-trace")
+            .exists()
+    );
+    assert!(!trace_dir.exists());
+
+    let codex_after: Value = serde_json::from_slice(&fs::read(&codex_file).unwrap()).unwrap();
+    assert_eq!(codex_after["hooks"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        codex_after["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "custom-audit-hook"
+    );
+
+    let claude_after: Value = serde_json::from_slice(&fs::read(&claude_file).unwrap()).unwrap();
+    assert_eq!(claude_after, serde_json::json!({"theme": "dark"}));
+
+    let agy_after: Value = serde_json::from_slice(&fs::read(&agy_file).unwrap()).unwrap();
+    assert_eq!(
+        agy_after,
+        serde_json::json!({"other_plugin": {"enabled": true}})
+    );
+
+    let ws_codex: Value =
+        serde_json::from_slice(&fs::read(workspace.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert_eq!(
+        ws_codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "keep-workspace-hook"
+    );
+    let ws_agy: Value =
+        serde_json::from_slice(&fs::read(workspace.join(".agents/hooks.json")).unwrap()).unwrap();
+    assert_eq!(ws_agy, serde_json::json!({"keep": true}));
+
+    assert_eq!(
+        summary["remaining_extensions"],
+        serde_json::json!(["VS Code: harshdhiman.distill-trace"])
+    );
+    fs::remove_dir_all(root).unwrap();
+}

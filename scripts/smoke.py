@@ -12,7 +12,7 @@ TEST_CONFIG = None
 
 def analyze(binary: str, command: str) -> dict:
     output = subprocess.check_output(
-        [binary, "analyze", "--config", TEST_CONFIG, "--cwd", "/tmp", "--command", command]
+        [binary, "analyze", "--config", TEST_CONFIG, "--cwd", str(Path(TEST_CONFIG).parent), "--command", command]
     )
     return json.loads(output)
 

@@ -20,6 +20,7 @@ mod hook_debug;
 mod hook_sources;
 mod service_commands;
 mod setup;
+mod uninstall;
 mod watchdog;
 
 #[derive(Parser)]
@@ -166,6 +167,15 @@ enum Commands {
         /// Installation scope for Antigravity CLI (global, workspace, or plugin).
         #[arg(long, value_enum, default_value = "global")]
         scope: ScopeArg,
+        #[arg(long = "workspace-root")]
+        workspace_roots: Vec<PathBuf>,
+    },
+    /// Remove Distill hooks, configuration, local state, and user-installed binaries.
+    Uninstall {
+        /// Preview what would be removed without changing any files.
+        #[arg(long)]
+        check: bool,
+        /// Also remove project-local Distill hooks under these workspace roots.
         #[arg(long = "workspace-root")]
         workspace_roots: Vec<PathBuf>,
     },
@@ -542,6 +552,12 @@ fn run() -> Result<(), String> {
                 }
                 print_json(&serde_json::json!({"configured": results}))?;
             }
+        }
+        Commands::Uninstall {
+            check,
+            workspace_roots,
+        } => {
+            print_json(&uninstall::run(check, &workspace_roots)?)?;
         }
         Commands::Coverage { input, editor } => {
             print_json(&coverage::run(input.as_deref(), editor)?)?;

@@ -129,7 +129,7 @@ async function startBroker(config) {
               clients.set(request.clientId, { pid: request.clientPid, identity, roots: request.roots.map(root => fs.realpathSync(root)) });
               leased = true;
             }
-            roots.sort(); endpoint.roots = roots; publish(); break;
+            roots.sort((a, b) => a.localeCompare(b)); endpoint.roots = roots; publish(); break;
           }
           case 'release':
             release(request.clientId);

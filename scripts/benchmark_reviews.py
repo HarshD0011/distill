@@ -60,7 +60,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         compact = isinstance(items, list)
         # Synthetic input processing cost; explicitly not a provider estimate.
         delay = Mock.base_delay_ms / 1000 + len(body) / 1024 * 0.002
-        content = ';'.join(['low'] * len(items)) if compact else json.dumps({'effects': [{'kind': 'file_read', 'target': '/tmp/fixture', 'recursive': False}], 'intent_match': 'unavailable', 'explanation': 'Deterministic local fixture.'})
+        content = ';'.join(['low'] * len(items)) if compact else json.dumps({'effects': [{'kind': 'file_read', 'target': '/workspace/fixture', 'recursive': False}], 'intent_match': 'unavailable', 'explanation': 'Deterministic local fixture.'})
         response = encoded({'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]})
         with self.lock:
             self.calls.append({'input_bytes': len(body), 'output_bytes': len(response), 'synthetic_delay_ms': delay * 1000})
