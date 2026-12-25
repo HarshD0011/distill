@@ -589,7 +589,11 @@ fn uninstall_dry_run_preserves_files_and_real_uninstall_removes_everything() {
     assert!(!home.join(".cargo/bin/distill").exists());
     assert!(!home.join(".cargo/bin/distill-service").exists());
     assert!(!home.join(".gemini/config/plugins/distill").exists());
-    assert!(!storage_base.join("Code/User/globalStorage/harshdhiman.distill-trace").exists());
+    assert!(
+        !storage_base
+            .join("Code/User/globalStorage/harshdhiman.distill-trace")
+            .exists()
+    );
     assert!(!trace_dir.exists());
 
     let codex_after: Value = serde_json::from_slice(&fs::read(&codex_file).unwrap()).unwrap();
@@ -603,7 +607,10 @@ fn uninstall_dry_run_preserves_files_and_real_uninstall_removes_everything() {
     assert_eq!(claude_after, serde_json::json!({"theme": "dark"}));
 
     let agy_after: Value = serde_json::from_slice(&fs::read(&agy_file).unwrap()).unwrap();
-    assert_eq!(agy_after, serde_json::json!({"other_plugin": {"enabled": true}}));
+    assert_eq!(
+        agy_after,
+        serde_json::json!({"other_plugin": {"enabled": true}})
+    );
 
     let ws_codex: Value =
         serde_json::from_slice(&fs::read(workspace.join(".codex/hooks.json")).unwrap()).unwrap();

@@ -165,8 +165,7 @@ fn is_distill_handler(handler: &Value, host: &str) -> bool {
     let Some(command) = handler.get("command").and_then(Value::as_str) else {
         return false;
     };
-    distill_handler(command, host).is_some()
-        || command.contains(".config/distill/hook-launcher.")
+    distill_handler(command, host).is_some() || command.contains(".config/distill/hook-launcher.")
 }
 
 fn clean_hooks_json(path: &Path, host: &str, check: bool) -> Result<bool, String> {
@@ -176,7 +175,10 @@ fn clean_hooks_json(path: &Path, host: &str, check: bool) -> Result<bool, String
     let mut parsed: Value =
         serde_json::from_slice(&original).map_err(|e| format!("{}: {e}", path.display()))?;
     let Some(root) = parsed.as_object_mut() else {
-        return Err(format!("User hooks in {} must be a JSON object", path.display()));
+        return Err(format!(
+            "User hooks in {} must be a JSON object",
+            path.display()
+        ));
     };
     let Some(hooks_value) = root.get_mut("hooks") else {
         return Ok(false);
@@ -405,7 +407,10 @@ fn remove_file_if_present(
     };
     check_owned_by_user(&meta, path)?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
-        return Err(format!("Expected file at {}, found directory", path.display()));
+        return Err(format!(
+            "Expected file at {}, found directory",
+            path.display()
+        ));
     }
     if !check {
         fs::remove_file(path).map_err(|e| format!("Cannot remove {}: {e}", path.display()))?;
