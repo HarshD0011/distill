@@ -229,6 +229,28 @@ impl Analyzer<'_> {
                     );
                 }
             }
+            "uninstall" => {
+                let opts = self.tool_options(
+                    rest,
+                    &["--workspace-root"],
+                    &["--check", "--help", "-h"],
+                    false,
+                );
+                if opts.has(&["--check"]) && !opts.incomplete && opts.operands.is_empty() {
+                    self.raise(Severity::Safe);
+                } else {
+                    if opts.incomplete || !opts.operands.is_empty() {
+                        self.context_partial = true;
+                        self.unknown("Unmodeled option or operand on distill uninstall");
+                    }
+                    self.finding(
+                        Severity::Critical,
+                        EffectKind::Persistence,
+                        "distill.uninstall",
+                        "Removes Distill safety hooks, configuration, state, and user-installed binaries",
+                    );
+                }
+            }
             "configure-router" => {
                 self.finding(
                     Severity::High,
@@ -479,6 +501,17 @@ mod tests {
         let setup_check_debug_log =
             report("distill setup antigravity --check --debug-log /tmp/debug.jsonl");
         assert_ne!(setup_check_debug_log.decision, Decision::Allow);
+    }
+
+    #[test]
+    fn uninstall_dry_run_is_safe_and_live_uninstall_is_critical() {
+        let preview = report("distill uninstall --check");
+        assert_eq!(preview.impact_severity, Some(Severity::Safe));
+        assert_eq!(preview.decision, Decision::Allow);
+
+        let live = report("distill uninstall");
+        assert_eq!(live.impact_severity, Some(Severity::Critical));
+        assert_eq!(live.decision, Decision::Deny);
     }
 
     #[test]

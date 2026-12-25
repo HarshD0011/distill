@@ -585,7 +585,7 @@ fn user_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn read_user_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_user_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -621,7 +621,7 @@ fn read_user_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
     Ok(Some(bytes))
 }
-fn atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let temporary = path.with_extension(distill_core::new_id("tmp"));
     let mut options = fs::OpenOptions::new();
