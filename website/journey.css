@@ -883,6 +883,12 @@ body[data-scene-theme="paper"] .site-journey {
   .platform-status li>strong { font-size:7px }
   .chapter-shell .platform-support>p { font-size:9px }
 }
+@media(max-width:440px) {
+  .platform-status { grid-template-columns:1fr; gap:8px }
+  .platform-status li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 14px }
+  .platform-status li>strong { margin-top:0 }
+  .chapter-shell .boundary-grid { grid-template-columns:1fr }
+}
 .chapter-shell .install-panel {
   background:hsl(var(--tone-950));
   color:hsl(var(--tone-100));

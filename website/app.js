@@ -185,9 +185,14 @@ function initCommandStory() {
 
   function renderScroll() {
     pendingFrame = false;
-    if (motion.matches) {
+    if (motion.matches || narrow.matches) {
+      for (const prop of [
+        '--frame-scale', '--frame-radius', '--hero-opacity', '--hero-y',
+        '--chapter-y', '--journey-y', '--journey-scale', '--journey-tilt',
+        '--resolution-opacity', '--frame-label-opacity', '--scroll-opacity', '--progress'
+      ]) frame.style.removeProperty(prop);
       hero.inert = false;
-      chapter.setAttribute('aria-hidden', 'true');
+      chapter.setAttribute('aria-hidden', String(motion.matches));
       frame.classList.remove('is-light');
       step.textContent = '03';
       return;
@@ -227,6 +232,7 @@ function initCommandStory() {
   replay.addEventListener('click', playSequence);
   window.addEventListener('scroll', requestScrollFrame, { passive: true });
   window.addEventListener('resize', requestScrollFrame);
+  narrow.addEventListener('change', requestScrollFrame);
   motion.addEventListener('change', () => {
     finishSequence();
     renderScroll();
